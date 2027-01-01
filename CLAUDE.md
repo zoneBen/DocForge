@@ -99,7 +99,12 @@ gh release view v0.0.1
   - `docforge-server-<ver>-linux-x64.tar.gz`、`docforge-server-<ver>-windows-x64.exe`
 - `release.yml` 会下载并校验第三方组件（MySQL 8.4.13.1 `b96b13...`、SumatraPDF 3.5.2 `66ccb3...` 的 SHA-256），升级版本时须同步改校验值。7-Zip 为 windows-latest 自带；Inno Setup 用 `choco install innosetup`，`ISCC.exe` 位于 `C:\Program Files (x86)\Inno Setup 6\`。
 - Inno staging 布局：`dist/windows/{DocForge.exe,*.dll,docforge-server.exe,SumatraPDF.exe,nssm.exe,mysql/...}`；客户端 staging `dist/windows-client/bin/`。安装脚本模板在 `deploy/windows/DocForge.iss`、`DocForgeClient.iss`（版本号用 `/DDOCFORGE_VERSION=` 传入）。
-- 若 Action 失败需要重跑同一 tag：先 `git push --delete origin v0.0.1` 再删本地 tag 后重新打 tag 推送，或 `gh run rerun <run-id>`；也可用 `gh workflow run release.yml -f tag=v0.0.1` 手动重跑（不会移动 tag）。
+- 若 Action 失败需要重跑同一 tag：先 `git push origin :refs/tags/v0.0.1` 删除远端 tag，`git tag -f v0.0.1` 后 `git push -f origin v0.0.1`（**重打 tag 前先把修复提交到 main**，因为工作流按 `ref: inputs.tag || github.ref` 检出 tag 对应提交）；或 `gh run rerun <run-id>`（沿用原提交，不包含新修复）；也可用 `gh workflow run release.yml -f tag=v0.0.1` 手动触发（同样检出 tag 提交）。
+- Release 工作流踩过的坑（改动 `release.yml` 时注意）：
+  - SumatraPDF 官方 zip 内文件名是 `SumatraPDF-<版本>-64.exe`（位于压缩包根目录，不带文件夹），staging 时用 `Get-ChildItem -Recurse -Include 'SumatraPDF.exe','SumatraPDF-*.exe'` 查找再重命名为 `SumatraPDF.exe`。
+  - `server-build` 与 `windows-installer` 是两个 job，构建产物通过 `upload-artifact` 传输；`windows-installer` 在 `Publish GitHub Release` 之前必须先用 `actions/download-artifact@v4` 把 `docforge-server` 下载到 `dist/server`，否则发布步骤报 `Pattern 'dist/server/...' does not match any files`。
+  - Release 各 job 都设置了 `ref: ${{ inputs.tag || github.ref }}`；手动 `workflow_dispatch` 时必须提供 `tag` 输入（且该 tag 需已存在并已推送）。
+- 已发布记录：`v0.0.1`（tag 指向 `ac9434e`）已由 GitHub Actions 构建并发布到 https://github.com/zoneBen/DocForge/releases/tag/v0.0.1 ，资产：`DocForge-0.0.1-windows-x64.exe`（一体化，约 67MB）、`DocForge-Client-0.0.1-windows-x64.exe`（仅客户端，约 11.5MB）、`docforge-server-0.0.1-linux-x64.tar.gz`、`docforge-server-0.0.1-windows-x64.exe`。
 - 不要提交：`.runtime/`、`server/data/`、`desktop/dist/`、`desktop/src-tauri/target/`、`desktop/src-tauri/gen/`、`node_modules/`、`deploy/env/.env`、`deploy/data/`、`dist/`（均已在 `.gitignore`）。
 - 本机无法完整跑 `tauri build` 的安装包阶段时，注意 Windows 本地需用 MSVC 工具链（见上）；`src-tauri/icons/` 由 `node scripts/generate-icons.mjs` 生成，勿手改。
 

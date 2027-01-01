@@ -1,4 +1,4 @@
-param(
+﻿param(
     [Parameter(Mandatory = $true)][string]$AppDir,
     [string]$Version = '0.0.0'
 )

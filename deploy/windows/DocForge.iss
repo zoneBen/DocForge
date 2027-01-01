@@ -1,4 +1,4 @@
-; DocForge 单据坊 Windows x64 一体化安装包（Inno Setup 6）
+﻿; DocForge 单据坊 Windows x64 一体化安装包（Inno Setup 6）
 ; 构建：ISCC.exe /DDOCFORGE_VERSION=1.0.0 deploy\windows\DocForge.iss
 ; 需要 release 工作流准备 staging 目录 dist\windows\：
 ;   dist\windows\DocForge.exe

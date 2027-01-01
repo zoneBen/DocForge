@@ -1,4 +1,4 @@
-DocForge 单据坊使用说明
+﻿DocForge 单据坊使用说明
 ========================
 
 一、一体化安装包（DocForge-版本-windows-x64.exe）

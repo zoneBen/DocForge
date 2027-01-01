@@ -1,0 +1,62 @@
+# DocForge 单据坊 生产配置样例
+# 安装位置：/opt/apps/docforge/etc/config.yaml（Linux）或 安装目录\etc\config.yaml（Windows）
+# 敏感项请用环境变量注入（前缀 DOCFORGE_），不要写入配置文件。
+
+server:
+  bind: 0.0.0.0:8090
+  public_url: ""
+  allowed_origins:
+    - http://localhost:1420
+    - http://127.0.0.1:1420
+    - http://tauri.localhost
+    - tauri://localhost
+  read_timeout_seconds: 30
+  write_timeout_seconds: 60
+  idle_timeout_seconds: 120
+  shutdown_timeout_seconds: 15
+
+database:
+  # 例：docforge:<password>@tcp(127.0.0.1:3310)/docforge?parseTime=true&loc=UTC&charset=utf8mb4
+  dsn: ""
+  max_open: 20
+  max_idle: 5
+  conn_max_lifetime: 30m
+
+auth:
+  # 至少 32 字符；生产必须通过 DOCFORGE_AUTH_JWT_SECRET 注入
+  jwt_secret: ""
+  issuer: docforge
+  access_ttl_minutes: 15
+  refresh_ttl_days: 7
+
+log:
+  level: info
+  format: json
+
+storage:
+  dir: ./data/files
+  max_upload_mb: 6
+
+print:
+  enabled: true
+  # 留空自动探测本机 Chrome/Edge；Docker 部署填写内置 Chromium sidecar 的 websocket 地址
+  browser_path: ""
+  browser_url: ""
+  cache_dir: ./data/pdf-cache
+  archive_dir: ./data/archive
+  timeout_seconds: 15
+  concurrency: 2
+  max_cache_mb: 1024
+  no_sandbox: false
+
+backup:
+  enabled: true
+  dir: ./data/backups
+  interval_hours: 24
+  retention_days: 30
+  # 留空时自动在 PATH / 安装目录 / 常见位置查找 mysqldump、mysql
+  mysqldump_path: ""
+  mysql_path: ""
+
+app:
+  server_version: "0.0.1"

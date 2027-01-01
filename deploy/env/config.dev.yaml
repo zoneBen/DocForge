@@ -1,0 +1,52 @@
+# DocForge 本地开发配置
+# 启动方式（工作目录 server/）：
+#   go run ./cmd/docforge-server --config ../deploy/env/config.dev.yaml
+# 环境变量优先级更高，前缀 DOCFORGE_。
+# 本文件仅用于本地开发，请勿用于生产。
+# 注：8080 常被 StockForge 占用，本地开发使用 8082。
+
+server:
+  bind: 127.0.0.1:8082
+  public_url: http://127.0.0.1:8082
+  allowed_origins:
+    - http://localhost:1420
+    - http://127.0.0.1:1420
+    - http://tauri.localhost
+    - tauri://localhost
+
+database:
+  # 本地独立开发实例（端口 3308）：见 README「本地开发」
+  dsn: docforge:docforge_dev@tcp(127.0.0.1:3308)/docforge?parseTime=true&loc=UTC&charset=utf8mb4&multiStatements=true
+  max_open: 20
+  max_idle: 5
+
+auth:
+  jwt_secret: dev-only-docforge-jwt-secret-change-me-0123456789
+  issuer: docforge
+  access_ttl_minutes: 15
+  refresh_ttl_days: 7
+
+log:
+  level: info
+  format: text
+
+storage:
+  dir: ./data/files
+  max_upload_mb: 6
+
+print:
+  enabled: true
+  cache_dir: ./data/pdf-cache
+  archive_dir: ./data/archive
+  timeout_seconds: 15
+  concurrency: 2
+  max_cache_mb: 1024
+
+backup:
+  enabled: true
+  dir: ./data/backups
+  interval_hours: 24
+  retention_days: 30
+  # 开发机借用 StockForge 自带的 MySQL 客户端；生产安装包会放置到安装目录
+  mysqldump_path: C:/Program Files/StockForge/mysql/bin/mysqldump.exe
+  mysql_path: C:/Program Files/StockForge/mysql/bin/mysql.exe

@@ -1,0 +1,62 @@
+# DocForge 单据坊 docker-compose（服务端 + MySQL + headless Chromium sidecar）
+# 使用方式：
+#   cp deploy/env/.env.example deploy/env/.env   # 修改其中密码与 JWT 密钥
+#   docker compose --env-file deploy/env/.env -f deploy/docker-compose.yml up -d --build
+#   浏览器/客户端访问 http://<本机IP>:${DOCFORGE_SERVER_PORT:-8090}
+services:
+  mysql:
+    image: mysql:8.0
+    restart: unless-stopped
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_0900_ai_ci
+      - --default-time-zone=+00:00
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD}
+      MYSQL_DATABASE: ${MYSQL_DATABASE:-docforge}
+      MYSQL_USER: ${MYSQL_USER:-docforge}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD}
+    volumes:
+      - ${DOCFORGE_DATA_DIR:-./data}/mysql:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-uroot", "-p${MYSQL_ROOT_PASSWORD}"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+    ports:
+      - "127.0.0.1:3310:3306"
+
+  chromium:
+    image: chromedp/headless-shell:stable
+    restart: unless-stopped
+    shm_size: 512m
+    command: ["--remote-debugging-address=0.0.0.0", "--remote-debugging-port=9222", "--no-sandbox", "--disable-gpu"]
+    expose:
+      - "9222"
+
+  server:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.server
+    restart: unless-stopped
+    depends_on:
+      mysql:
+        condition: service_healthy
+      chromium:
+        condition: service_started
+    environment:
+      DOCFORGE_DATABASE_DSN: "${MYSQL_USER:-docforge}:${MYSQL_PASSWORD}@tcp(mysql:3306)/${MYSQL_DATABASE:-docforge}?parseTime=true&loc=UTC&charset=utf8mb4"
+      DOCFORGE_AUTH_JWT_SECRET: ${DOCFORGE_JWT_SECRET}
+      DOCFORGE_SERVER_BIND: 0.0.0.0:8090
+      DOCFORGE_PRINT_BROWSER_URL: ws://chromium:9222
+      DOCFORGE_STORAGE_DIR: /app/data/files
+      DOCFORGE_PRINT_CACHE_DIR: /app/data/pdf-cache
+      DOCFORGE_PRINT_ARCHIVE_DIR: /app/data/archive
+      DOCFORGE_BACKUP_DIR: /app/data/backups
+      DOCFORGE_LOG_FORMAT: json
+      DOCFORGE_ADMIN_PASSWORD: ${DOCFORGE_ADMIN_PASSWORD:-}
+    volumes:
+      - ./docker-config.yaml:/app/config.yaml:ro
+      - ${DOCFORGE_DATA_DIR:-./data}:/app/data
+    ports:
+      - "${DOCFORGE_SERVER_PORT:-8090}:8090"

@@ -1,0 +1,27 @@
+# 本地运行时（独立 MySQL 实例、日志、临时脚本）
+.runtime/
+*.log
+
+# Go
+server/data/
+server/api/openapi.json
+
+# Node / Vite / Tauri
+node_modules/
+desktop/node_modules/
+desktop/dist/
+desktop/src-tauri/target/
+desktop/src-tauri/gen/
+desktop/.vite/
+
+# 打包产物
+dist/
+deploy/env/.env
+deploy/data/
+
+# 编辑器
+.idea/
+.vscode/
+.obsidian/
+.DS_Store
+Thumbs.db

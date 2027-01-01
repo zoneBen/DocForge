@@ -1,0 +1,117 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  NODE_VERSION: "22"
+  PNPM_VERSION: "12"
+
+jobs:
+  server:
+    name: server (go test + vet)
+    runs-on: ubuntu-latest
+    services:
+      mysql:
+        image: mysql:8.0
+        env:
+          MYSQL_ROOT_PASSWORD: root
+          MYSQL_DATABASE: docforge
+          MYSQL_USER: docforge
+          MYSQL_PASSWORD: docforge_dev
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 -uroot -proot"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: server/go.mod
+          cache-dependency-path: server/go.sum
+      - name: gofmt check
+        working-directory: server
+        run: |
+          files=$(gofmt -l .)
+          if [ -n "$files" ]; then
+            echo "gofmt needed:"
+            echo "$files"
+            exit 1
+          fi
+      - name: go vet
+        working-directory: server
+        run: go vet ./...
+      - name: go test
+        working-directory: server
+        env:
+          DOCFORGE_DATABASE_DSN: docforge:docforge_dev@tcp(127.0.0.1:3306)/docforge?parseTime=true&loc=UTC&charset=utf8mb4
+        run: go test ./...
+      - name: go build
+        working-directory: server
+        run: go build ./...
+
+  desktop:
+    name: desktop (typecheck + test + build)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: ${{ env.PNPM_VERSION }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+          cache-dependency-path: desktop/pnpm-lock.yaml
+      - name: pnpm install
+        working-directory: desktop
+        run: pnpm install --frozen-lockfile
+      - name: typecheck
+        working-directory: desktop
+        run: pnpm typecheck
+      - name: unit tests
+        working-directory: desktop
+        run: pnpm test
+      - name: build frontend
+        working-directory: desktop
+        run: pnpm build
+
+  desktop-rust:
+    name: desktop rust (fmt + clippy)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Tauri Linux dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf build-essential
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop/src-tauri -> target
+      - name: Prepare frontend dist placeholder
+        working-directory: desktop
+        run: |
+          mkdir -p dist
+          if [ ! -f dist/index.html ]; then
+            echo '<!doctype html><title>placeholder</title>' > dist/index.html
+          fi
+      - name: cargo fmt check
+        run: cargo fmt --manifest-path desktop/src-tauri/Cargo.toml --all -- --check
+      - name: cargo clippy
+        run: cargo clippy --manifest-path desktop/src-tauri/Cargo.toml --all-targets -- -D warnings

@@ -1,0 +1,25 @@
+param(
+    [Parameter(Mandatory = $true)][string]$AppDir
+)
+
+$ErrorActionPreference = 'SilentlyContinue'
+$Nssm = Join-Path $AppDir 'tools\nssm.exe'
+
+function Remove-Service([string]$Name) {
+    if (-not (Test-Path $Nssm)) { return }
+    $service = Get-Service -Name $Name -ErrorAction SilentlyContinue
+    if ($null -eq $service) { return }
+    Write-Host "[docforge] 停止并移除服务 $Name"
+    & $Nssm stop $Name | Out-Null
+    Start-Sleep -Seconds 2
+    & $Nssm remove $Name confirm | Out-Null
+}
+
+Remove-Service 'DocForgeServer'
+Remove-Service 'DocForgeMySQL'
+
+& netsh advfirewall firewall delete rule "name=DocForge API (TCP 8090)" | Out-Null
+
+# 数据目录（AppDir\data、logs、etc）由安装器保留；MySQL 程序目录由 Inno 删除。
+Write-Host '[docforge] 服务已移除；业务数据保留在安装目录 data 目录。'
+exit 0

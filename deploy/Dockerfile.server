@@ -1,0 +1,20 @@
+# DocForge server image (Linux)
+FROM golang:1.26 AS build
+WORKDIR /src
+COPY server/go.mod server/go.sum ./
+RUN go mod download
+COPY server/ ./
+RUN CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o /out/docforge-server ./cmd/docforge-server
+
+FROM debian:bookworm-slim
+# fonts-noto-cjk 提供中文字体，保证服务端 Chromium 渲染中文不出现方框
+RUN apt-get update \
+  && apt-get install -y --no-install-recommends ca-certificates tzdata fonts-noto-cjk fontconfig \
+  && rm -rf /var/lib/apt/lists/*
+ENV TZ=Asia/Shanghai
+WORKDIR /app
+COPY --from=build /out/docforge-server /app/docforge-server
+RUN mkdir -p /app/data/files /app/data/pdf-cache /app/data/archive /app/data/backups
+EXPOSE 8090
+ENTRYPOINT ["/app/docforge-server"]
+CMD ["--config", "/app/config.yaml"]

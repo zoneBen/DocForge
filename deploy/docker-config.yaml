@@ -1,0 +1,41 @@
+# Docker Compose 使用的容器内配置；敏感项由环境变量覆盖（见 docker-compose.yml）。
+server:
+  bind: 0.0.0.0:8090
+  allowed_origins:
+    - http://localhost:1420
+    - http://127.0.0.1:1420
+    - http://tauri.localhost
+    - tauri://localhost
+database:
+  dsn: "docforge:change_me_db@tcp(mysql:3306)/docforge?parseTime=true&loc=UTC&charset=utf8mb4"
+  max_open: 20
+  max_idle: 5
+  conn_max_lifetime: 30m
+auth:
+  jwt_secret: "overridden-by-DOCFORGE_AUTH_JWT_SECRET-env-0123456789"
+  issuer: docforge
+  access_ttl_minutes: 15
+  refresh_ttl_days: 7
+log:
+  level: info
+  format: json
+storage:
+  dir: /app/data/files
+  max_upload_mb: 6
+print:
+  enabled: true
+  browser_url: ws://chromium:9222
+  cache_dir: /app/data/pdf-cache
+  archive_dir: /app/data/archive
+  timeout_seconds: 15
+  concurrency: 2
+  max_cache_mb: 1024
+  no_sandbox: true
+backup:
+  enabled: true
+  dir: /app/data/backups
+  interval_hours: 24
+  retention_days: 30
+  # 容器内未安装 MySQL 客户端时，备份接口会提示配置；可在镜像中安装 mysql-client 或关闭定时备份
+app:
+  server_version: "0.0.1"

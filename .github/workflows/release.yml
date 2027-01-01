@@ -224,7 +224,7 @@ jobs:
           New-Item -ItemType Directory -Force -Path $sumatraTmp | Out-Null
           & $sevenZip x $sumatraZip "-o$sumatraTmp" -y -bso0 -bsp0
           if ($LASTEXITCODE -ge 2) { throw "extract SumatraPDF zip failed ($LASTEXITCODE)" }
-          $sumatraExe = Get-ChildItem $sumatraTmp -Recurse -Filter 'SumatraPDF.exe' -File | Select-Object -First 1
+          $sumatraExe = Get-ChildItem $sumatraTmp -Recurse -File -Include 'SumatraPDF.exe','SumatraPDF-*.exe' | Select-Object -First 1
           if (-not $sumatraExe) { throw 'SumatraPDF.exe not found in archive' }
           Copy-Item $sumatraExe.FullName (Join-Path $stage 'SumatraPDF.exe') -Force
           Copy-Item $sumatraExe.FullName (Join-Path $clientStage 'SumatraPDF.exe') -Force

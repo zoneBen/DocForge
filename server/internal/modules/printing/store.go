@@ -12,6 +12,7 @@ import (
 
 	"docforge/server/internal/core/clock"
 	"docforge/server/internal/core/database"
+	"docforge/server/internal/modules/documents"
 )
 
 // ErrNotFound signals a missing printing row.
@@ -536,7 +537,9 @@ func (s *Store) GetDocumentForPrint(ctx context.Context, id int64) (*PrintDocume
 		       d.customer_id, COALESCE(d.customer_code, ''), d.customer_name, COALESCE(d.customer_short_name, ''),
 		       COALESCE(d.customer_contact, ''), COALESCE(d.customer_phone, ''), COALESCE(d.customer_email, ''),
 		       COALESCE(d.customer_address, ''), COALESCE(d.customer_tax_no, ''), COALESCE(d.customer_bank_name, ''),
-		       COALESCE(d.customer_bank_account, ''), COALESCE(d.created_by_name, ''), d.confirmed_at, d.voided_at,
+		       COALESCE(d.customer_bank_account, ''), COALESCE(d.customer_contact_role, ''),
+		       COALESCE(d.employee_name, ''), COALESCE(d.employee_role, ''), COALESCE(d.employee_phone, ''),
+		       COALESCE(d.created_by_name, ''), d.confirmed_at, d.voided_at,
 		       COALESCE(d.void_reason, ''), d.created_at, d.updated_at
 		FROM biz_document d JOIN doc_type t ON t.id = d.doc_type_id
 		WHERE d.id = ? AND d.deleted_at IS NULL`, id).
@@ -544,6 +547,7 @@ func (s *Store) GetDocumentForPrint(ctx context.Context, id int64) (*PrintDocume
 			&totalQty, &totalAmount, &custom, &pd.TemplateID, &templateVersion,
 			&pd.CustomerID, &customCode, &pd.CustomerName, &customShort,
 			&customContact, &customPhone, &customEmail, &customAddr, &customTax, &customBank, &customBankAcc,
+			&pd.CustomerContactRole, &pd.EmployeeName, &pd.EmployeeRole, &pd.EmployeePhone,
 			&creatorName, &confirmedAt, &voidedAt, &pd.VoidReason, &createdAt, &updatedAt)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -626,36 +630,48 @@ func (s *Store) GetDocumentForPrint(ctx context.Context, id int64) (*PrintDocume
 	return pd, nil
 }
 
-// GetDocTypeLite returns a doc type's id, code, name and custom field defs.
-func (s *Store) GetDocTypeLite(ctx context.Context, id int64) (int64, string, string, []CustomFieldLite, error) {
+// GetDocTypeLite returns a doc type's id, code, name, custom field defs and info schema.
+func (s *Store) GetDocTypeLite(ctx context.Context, id int64) (int64, string, string, []CustomFieldLite, documents.InfoSchema, error) {
 	var docTypeID int64
 	var code, name string
-	var customJSON sql.NullString
-	err := s.db.QueryRowContext(ctx, `SELECT id, code, name, custom_fields_json FROM doc_type WHERE id = ? AND deleted_at IS NULL`, id).
-		Scan(&docTypeID, &code, &name, &customJSON)
+	var customJSON, schemaJSON sql.NullString
+	err := s.db.QueryRowContext(ctx, `SELECT id, code, name, custom_fields_json, schema_json FROM doc_type WHERE id = ? AND deleted_at IS NULL`, id).
+		Scan(&docTypeID, &code, &name, &customJSON, &schemaJSON)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
-			return 0, "", "", nil, ErrNotFound
+			return 0, "", "", nil, documents.InfoSchema{}, ErrNotFound
 		}
-		return 0, "", "", nil, err
+		return 0, "", "", nil, documents.InfoSchema{}, err
 	}
-	return docTypeID, code, name, parseCustomLite(customJSON), nil
+	return docTypeID, code, name, parseCustomLite(customJSON), parseSchemaLite(schemaJSON), nil
 }
 
 // GetDocTypeLiteByCode loads doc type info by code.
-func (s *Store) GetDocTypeLiteByCode(ctx context.Context, code string) (int64, string, []CustomFieldLite, error) {
+func (s *Store) GetDocTypeLiteByCode(ctx context.Context, code string) (int64, string, []CustomFieldLite, documents.InfoSchema, error) {
 	var docTypeID int64
 	var name string
-	var customJSON sql.NullString
-	err := s.db.QueryRowContext(ctx, `SELECT id, name, custom_fields_json FROM doc_type WHERE code = ? AND deleted_at IS NULL`, code).
-		Scan(&docTypeID, &name, &customJSON)
+	var customJSON, schemaJSON sql.NullString
+	err := s.db.QueryRowContext(ctx, `SELECT id, name, custom_fields_json, schema_json FROM doc_type WHERE code = ? AND deleted_at IS NULL`, code).
+		Scan(&docTypeID, &name, &customJSON, &schemaJSON)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
-			return 0, "", nil, ErrNotFound
+			return 0, "", nil, documents.InfoSchema{}, ErrNotFound
 		}
-		return 0, "", nil, err
+		return 0, "", nil, documents.InfoSchema{}, err
 	}
-	return docTypeID, name, parseCustomLite(customJSON), nil
+	return docTypeID, name, parseCustomLite(customJSON), parseSchemaLite(schemaJSON), nil
+}
+
+// parseSchemaLite decodes the doc type info schema; legacy/missing rows fall
+// back to the full schema so existing templates keep validating.
+func parseSchemaLite(raw sql.NullString) documents.InfoSchema {
+	if raw.Valid && strings.TrimSpace(raw.String) != "" {
+		var parsed documents.InfoSchema
+		if err := json.Unmarshal([]byte(raw.String), &parsed); err == nil {
+			return parsed
+		}
+	}
+	return documents.DefaultInfoSchema()
 }
 
 func parseCustomLite(raw sql.NullString) []CustomFieldLite {

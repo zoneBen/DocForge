@@ -98,6 +98,49 @@ export interface CustomFieldDef {
   options?: string[];
 }
 
+export interface InfoSchema {
+  customer_fields: string[];
+  employee: boolean;
+  customer_employee: boolean;
+  items: boolean;
+  item_columns: string[];
+  clauses: boolean;
+  remark: boolean;
+}
+
+export interface FieldOption {
+  key: string;
+  label: string;
+}
+
+export interface EmployeeDTO {
+  id: string;
+  code: string;
+  name: string;
+  role: string;
+  phone: string;
+  remark: string;
+  enabled: boolean;
+  sort_no: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CustomerEmployeeDTO {
+  id: string;
+  customer_id: string;
+  name: string;
+  role: string;
+  phone: string;
+  email: string;
+  remark: string;
+  is_primary: boolean;
+  enabled: boolean;
+  sort_no: number;
+  created_at: string;
+  updated_at: string;
+}
+
 export interface DocTypeDTO {
   id: string;
   code: string;
@@ -106,6 +149,7 @@ export interface DocTypeDTO {
   enabled: boolean;
   number_rule: NumberRule;
   custom_fields: CustomFieldDef[];
+  schema: InfoSchema;
   sort_no: number;
   created_at: string;
   updated_at: string;
@@ -153,6 +197,12 @@ export interface DocumentDTO {
   customer_tax_no: string;
   customer_bank_name: string;
   customer_bank_account: string;
+  customer_contact_role: string;
+  customer_employee_id: string;
+  employee_id: string;
+  employee_name: string;
+  employee_role: string;
+  employee_phone: string;
   total_qty: string;
   total_amount: string;
   total_amount_cn: string;
@@ -193,6 +243,7 @@ export interface CustomerDefaults {
   template_version: number;
   clauses: DocumentClauseDTO[];
   customer_snapshot: CustomerSnapshot;
+  customer_employees: CustomerEmployeeDTO[];
 }
 
 export interface ClauseDTO {

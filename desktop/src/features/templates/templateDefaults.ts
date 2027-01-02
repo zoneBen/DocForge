@@ -1,4 +1,4 @@
-import type { TemplateBlock, TemplateColumn, TemplateModel } from '@/api/types';
+import type { InfoSchema, TemplateBlock, TemplateColumn, TemplateModel } from '@/api/types';
 
 export type EditableBlock = TemplateBlock & { _id: string };
 
@@ -306,4 +306,141 @@ export function paperDimsMM(model: TemplateModel): { w: number; h: number } {
     [w, h] = [h, w];
   }
   return { w, h };
+}
+
+
+// ---- schema-driven default template ----
+
+const PARTNER_FIELD_TEXT: Record<string, { label: string; varPath: string }> = {
+  name: { label: '客户名称', varPath: 'partner.name' },
+  short_name: { label: '客户简称', varPath: 'partner.short_name' },
+  code: { label: '客户编码', varPath: 'partner.code' },
+  contact: { label: '联系人', varPath: 'partner.contact' },
+  phone: { label: '联系电话', varPath: 'partner.phone' },
+  email: { label: '邮箱', varPath: 'partner.email' },
+  address: { label: '地址', varPath: 'partner.address' },
+  tax_no: { label: '税号', varPath: 'partner.tax_no' },
+  bank_name: { label: '开户行', varPath: 'partner.bank_name' },
+  bank_account: { label: '银行账号', varPath: 'partner.bank_account' },
+};
+
+const LINE_COLUMN_DEFS: Record<string, { title: string; width: string; align?: string; format?: string }> = {
+  line_no: { title: '序号', width: '6%', align: 'center' },
+  product_code: { title: '商品编码', width: '12%' },
+  product_name: { title: '商品名称', width: '24%' },
+  spec: { title: '规格', width: '14%' },
+  unit_name: { title: '单位', width: '7%', align: 'center' },
+  quantity: { title: '数量', width: '9%', align: 'right' },
+  unit_price: { title: '单价', width: '11%', align: 'right', format: 'money' },
+  amount: { title: '金额', width: '13%', align: 'right', format: 'money' },
+  remark: { title: '备注', width: '14%' },
+};
+
+function schemaText(content: string, fontSize = 0, bold = false, align = ''): TemplateBlock {
+  return { type: 'text', content, style: { font_size: fontSize || undefined, bold: bold || undefined, align: align || undefined } };
+}
+
+/**
+ * Generates a default A4 template that only references the variables declared
+ * by the document type's information schema (the unified "create → choose
+ * information → template design" workflow).
+ */
+export function generateTemplateFromSchema(schema: InfoSchema, _docTypeName = ''): TemplateModel {
+  const model = blankModel();
+  model.page.margin = { top: 16, right: 14, bottom: 16, left: 14 };
+  model.page.footer_height = 10;
+  model.page.printer_type = 'STANDARD';
+
+  const header: TemplateBlock = {
+    type: 'header',
+    blocks: [
+      schemaText('{{company.name}}', 15, true),
+      schemaText('地址：{{company.address}}　电话：{{company.phone}}　税号：{{company.tax_no}}', 9),
+      { type: 'divider', thickness: 1, color: '#1f2328' },
+    ],
+  };
+
+  const body: TemplateBlock[] = [
+    schemaText('{{document.title}}', 18, true, 'center'),
+    schemaText('编号：{{document.doc_no}}　　日期：{{document.doc_date | date}}', 10),
+  ];
+
+  // 客户信息（按勾选字段成对输出）
+  const pairs: { label: string; varPath: string }[] = [];
+  for (const key of schema.customer_fields) {
+    const def = PARTNER_FIELD_TEXT[key];
+    if (def) pairs.push(def);
+  }
+  if (schema.customer_employee) {
+    pairs.push({ label: '对方联系人', varPath: 'partner.contact' });
+    pairs.push({ label: '联系人角色', varPath: 'partner.contact_role' });
+    pairs.push({ label: '联系电话', varPath: 'partner.phone' });
+  }
+  if (pairs.length > 0) {
+    body.push({ type: 'spacer', height: 4 });
+    body.push(schemaText('客户信息', 11, true));
+    const seen = new Set<string>();
+    const unique = pairs.filter((p) => {
+      if (seen.has(p.varPath)) return false;
+      seen.add(p.varPath);
+      return true;
+    });
+    for (let i = 0; i < unique.length; i += 2) {
+      const left = unique[i];
+      const right = unique[i + 1];
+      const content = right
+        ? `${left.label}：{{${left.varPath} | default("-")}}　　${right.label}：{{${right.varPath} | default("-")}}`
+        : `${left.label}：{{${left.varPath} | default("-")}}`;
+      body.push(schemaText(content, 10));
+    }
+  }
+
+  if (schema.employee) {
+    body.push({ type: 'spacer', height: 2 });
+    body.push(schemaText('经手员工：{{employee.name | default("-")}}（{{employee.role | default("-")}}）　电话：{{employee.phone | default("-")}}', 10));
+  }
+
+  if (schema.items && schema.item_columns.length > 0) {
+    const columns: TemplateColumn[] = [];
+    for (const key of schema.item_columns) {
+      const def = LINE_COLUMN_DEFS[key];
+      if (!def) continue;
+      columns.push({ field: key, title: def.title, width: def.width, align: def.align, format: def.format });
+    }
+    if (columns.length > 0) {
+      body.push({ type: 'spacer', height: 4 });
+      body.push({ type: 'table', source: 'document.lines', header_repeat: true, columns });
+      body.push({ type: 'spacer', height: 2 });
+      body.push({
+        type: 'row',
+        columns: [
+          { width: '70%', blocks: [schemaText('合计金额（大写）：{{document.total_amount | amount_cn}}', 10.5, true)] },
+          { width: '30%', blocks: [schemaText('￥{{document.total_amount | money}}', 11, true, 'right')] },
+        ],
+      });
+      body.push(schemaText('合计数量：{{document.total_qty}}', 10));
+    }
+  }
+
+  if (schema.remark) {
+    body.push({ type: 'conditional', condition: 'document.remark', then: [schemaText('备注：{{document.remark}}', 10)] });
+  }
+  if (schema.clauses) {
+    body.push({ type: 'spacer', height: 6 });
+    body.push({ type: 'clauses', title: '条款', numbered: true, bullet: 'cn', font_size: 9.5, line_height: 1.5 });
+  }
+  body.push({ type: 'spacer', height: 10 });
+  body.push({
+    type: 'signature',
+    height: 60,
+    left: { label: '甲方（盖章）：' },
+    right: { label: '乙方（盖章）：{{company.name}}' },
+  });
+
+  const footer: TemplateBlock = {
+    type: 'footer',
+    blocks: [{ type: 'page_number', format: '第 {{page.current}} / {{page.total}} 页' }],
+  };
+  model.blocks = [header, { type: 'body', blocks: body }, footer];
+  return model;
 }

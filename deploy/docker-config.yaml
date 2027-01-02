@@ -38,4 +38,4 @@ backup:
   retention_days: 30
   # 容器内未安装 MySQL 客户端时，备份接口会提示配置；可在镜像中安装 mysql-client 或关闭定时备份
 app:
-  server_version: "0.0.1"
+  server_version: "0.0.2"

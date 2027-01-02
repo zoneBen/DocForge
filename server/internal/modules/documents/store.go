@@ -45,6 +45,7 @@ type DocTypeRow struct {
 	Enabled      bool
 	NumberRule   NumberRule
 	CustomFields []CustomFieldDef
+	Schema       InfoSchema
 	SortNo       int
 	CreatedAt    time.Time
 	UpdatedAt    time.Time
@@ -64,19 +65,21 @@ func (t DocTypeRow) ToDTO() DocTypeDTO {
 		Enabled:      t.Enabled,
 		NumberRule:   t.NumberRule,
 		CustomFields: fields,
+		Schema:       t.Schema,
 		SortNo:       t.SortNo,
 		CreatedAt:    t.CreatedAt.UTC().Format(time.RFC3339),
 		UpdatedAt:    t.UpdatedAt.UTC().Format(time.RFC3339),
 	}
 }
 
-const docTypeCols = `id, code, name, builtin, enabled, number_rule_json, custom_fields_json, sort_no, created_at, updated_at`
+const docTypeCols = `id, code, name, builtin, enabled, number_rule_json, custom_fields_json, COALESCE(schema_json, ''), sort_no, created_at, updated_at`
 
 func scanDocType(row interface{ Scan(...any) error }) (*DocTypeRow, error) {
 	var t DocTypeRow
 	var ruleJSON string
 	var customJSON sql.NullString
-	if err := row.Scan(&t.ID, &t.Code, &t.Name, &t.Builtin, &t.Enabled, &ruleJSON, &customJSON, &t.SortNo, &t.CreatedAt, &t.UpdatedAt); err != nil {
+	var schemaJSON string
+	if err := row.Scan(&t.ID, &t.Code, &t.Name, &t.Builtin, &t.Enabled, &ruleJSON, &customJSON, &schemaJSON, &t.SortNo, &t.CreatedAt, &t.UpdatedAt); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, ErrNotFound
 		}
@@ -87,6 +90,15 @@ func scanDocType(row interface{ Scan(...any) error }) (*DocTypeRow, error) {
 	}
 	if customJSON.Valid && customJSON.String != "" {
 		_ = json.Unmarshal([]byte(customJSON.String), &t.CustomFields)
+	}
+	t.Schema = DefaultInfoSchema()
+	if strings.TrimSpace(schemaJSON) != "" {
+		var parsed InfoSchema
+		if err := json.Unmarshal([]byte(schemaJSON), &parsed); err == nil {
+			if normalized, nerr := normalizeInfoSchema(parsed); nerr == nil {
+				t.Schema = normalized
+			}
+		}
 	}
 	return &t, nil
 }
@@ -150,10 +162,14 @@ func (s *Store) InsertDocType(ctx context.Context, t DocTypeRow) (int64, error) 
 		customJSON = string(b)
 	}
 	now := s.now.Now()
+	schemaJSON, err := json.Marshal(t.Schema)
+	if err != nil {
+		return 0, err
+	}
 	res, err := s.db.ExecContext(ctx, `
-		INSERT INTO doc_type (code, name, builtin, enabled, number_rule_json, custom_fields_json, sort_no, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		t.Code, t.Name, t.Builtin, t.Enabled, string(ruleJSON), customJSON, t.SortNo, now, now)
+		INSERT INTO doc_type (code, name, builtin, enabled, number_rule_json, custom_fields_json, schema_json, sort_no, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		t.Code, t.Name, t.Builtin, t.Enabled, string(ruleJSON), customJSON, string(schemaJSON), t.SortNo, now, now)
 	if err != nil {
 		if isDup(err) {
 			return 0, ErrDuplicate
@@ -177,9 +193,13 @@ func (s *Store) UpdateDocType(ctx context.Context, t DocTypeRow) error {
 		}
 		customJSON = string(b)
 	}
+	schemaJSON, err := json.Marshal(t.Schema)
+	if err != nil {
+		return err
+	}
 	_, err = s.db.ExecContext(ctx, `
-		UPDATE doc_type SET name = ?, enabled = ?, number_rule_json = ?, custom_fields_json = ?, sort_no = ? WHERE id = ? AND deleted_at IS NULL`,
-		t.Name, t.Enabled, string(ruleJSON), customJSON, t.SortNo, t.ID)
+		UPDATE doc_type SET name = ?, enabled = ?, number_rule_json = ?, custom_fields_json = ?, schema_json = ?, sort_no = ? WHERE id = ? AND deleted_at IS NULL`,
+		t.Name, t.Enabled, string(ruleJSON), customJSON, string(schemaJSON), t.SortNo, t.ID)
 	return err
 }
 
@@ -239,6 +259,8 @@ SELECT d.id, d.doc_no, d.doc_type_id, t.code, t.name, d.customer_id,
        COALESCE(d.customer_code, ''), d.customer_name, COALESCE(d.customer_short_name, ''), COALESCE(d.customer_contact, ''),
        COALESCE(d.customer_phone, ''), COALESCE(d.customer_email, ''), COALESCE(d.customer_address, ''),
        COALESCE(d.customer_tax_no, ''), COALESCE(d.customer_bank_name, ''), COALESCE(d.customer_bank_account, ''),
+       COALESCE(d.customer_contact_role, ''), COALESCE(d.customer_employee_id, 0), COALESCE(d.employee_id, 0),
+       COALESCE(d.employee_name, ''), COALESCE(d.employee_role, ''), COALESCE(d.employee_phone, ''),
        d.total_qty, d.total_amount, COALESCE(d.remark, ''), d.custom_fields_json,
        d.confirmed_at, COALESCE(d.confirmed_by, 0), COALESCE(cb.display_name, ''),
        d.voided_at, COALESCE(d.voided_by, 0), COALESCE(vb.display_name, ''), COALESCE(d.void_reason, ''),
@@ -258,6 +280,8 @@ func scanDocument(row interface{ Scan(...any) error }) (*DocumentRow, error) {
 		&d.CustomerCode, &d.CustomerName, &d.CustomerShortName, &d.CustomerContact,
 		&d.CustomerPhone, &d.CustomerEmail, &d.CustomerAddress,
 		&d.CustomerTaxNo, &d.CustomerBankName, &d.CustomerBankAccount,
+		&d.CustomerContactRole, &d.CustomerEmployeeID, &d.EmployeeID,
+		&d.EmployeeName, &d.EmployeeRole, &d.EmployeePhone,
 		&d.TotalQty, &d.TotalAmount, &d.Remark, &custom,
 		&confirmedAt, &d.ConfirmedBy, &d.ConfirmedByName,
 		&voidedAt, &d.VoidedBy, &d.VoidedByName, &d.VoidReason,
@@ -409,12 +433,15 @@ func (s *Store) InsertDocument(ctx context.Context, tx *sql.Tx, d *DocumentRow) 
 			doc_no, doc_type_id, customer_id, template_id, template_version, status, title, doc_date,
 			customer_code, customer_name, customer_short_name, customer_contact, customer_phone, customer_email,
 			customer_address, customer_tax_no, customer_bank_name, customer_bank_account,
+			customer_contact_role, customer_employee_id, employee_id, employee_name, employee_role, employee_phone,
 			total_qty, total_amount, remark, custom_fields_json, created_by, created_by_name, row_version, created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`,
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`,
 		d.DocNo, d.DocTypeID, d.CustomerID, database.NullInt64(d.TemplateID), database.NullInt64(int64(d.TemplateVersion)),
 		d.Status, d.Title, d.DocDate.Format("2006-01-02"),
 		nullStr(d.CustomerCode), d.CustomerName, nullStr(d.CustomerShortName), nullStr(d.CustomerContact), nullStr(d.CustomerPhone),
 		nullStr(d.CustomerEmail), nullStr(d.CustomerAddress), nullStr(d.CustomerTaxNo), nullStr(d.CustomerBankName), nullStr(d.CustomerBankAccount),
+		nullStr(d.CustomerContactRole), database.NullInt64(d.CustomerEmployeeID), database.NullInt64(d.EmployeeID),
+		nullStr(d.EmployeeName), nullStr(d.EmployeeRole), nullStr(d.EmployeePhone),
 		d.TotalQty, d.TotalAmount, nullStr(d.Remark), string(customJSON), database.NullInt64(d.CreatedBy), nullStr(d.CreatedByName), now, now)
 	if err != nil {
 		if isDup(err) {
@@ -439,11 +466,14 @@ func (s *Store) UpdateDocument(ctx context.Context, tx *sql.Tx, d *DocumentRow, 
 			customer_id = ?, template_id = ?, template_version = ?, title = ?, doc_date = ?,
 			customer_code = ?, customer_name = ?, customer_short_name = ?, customer_contact = ?, customer_phone = ?,
 			customer_email = ?, customer_address = ?, customer_tax_no = ?, customer_bank_name = ?, customer_bank_account = ?,
+			customer_contact_role = ?, customer_employee_id = ?, employee_id = ?, employee_name = ?, employee_role = ?, employee_phone = ?,
 			total_qty = ?, total_amount = ?, remark = ?, custom_fields_json = ?, row_version = row_version + 1
 		WHERE id = ? AND row_version = ? AND status = 'DRAFT' AND deleted_at IS NULL`,
 		d.CustomerID, database.NullInt64(d.TemplateID), database.NullInt64(int64(d.TemplateVersion)), d.Title, d.DocDate.Format("2006-01-02"),
 		nullStr(d.CustomerCode), d.CustomerName, nullStr(d.CustomerShortName), nullStr(d.CustomerContact), nullStr(d.CustomerPhone),
 		nullStr(d.CustomerEmail), nullStr(d.CustomerAddress), nullStr(d.CustomerTaxNo), nullStr(d.CustomerBankName), nullStr(d.CustomerBankAccount),
+		nullStr(d.CustomerContactRole), database.NullInt64(d.CustomerEmployeeID), database.NullInt64(d.EmployeeID),
+		nullStr(d.EmployeeName), nullStr(d.EmployeeRole), nullStr(d.EmployeePhone),
 		d.TotalQty, d.TotalAmount, nullStr(d.Remark), string(customJSON), d.ID, expectedRowVersion)
 	if err != nil {
 		return 0, err

@@ -101,7 +101,17 @@ async function save(): Promise<void> {
 async function toggleEnabled(p: ProductDTO, enabled: boolean): Promise<void> {
   try {
     const full = await productsApi.get(p.id);
-    await productsApi.update(p.id, { ...full, enabled });
+    // 只提交可编辑字段（id/created_at 等 DTO 字段会被服务端拒绝）
+    await productsApi.update(p.id, {
+      code: full.code,
+      name: full.name,
+      spec: full.spec,
+      unit: full.unit,
+      barcode: full.barcode,
+      category: full.category,
+      remark: full.remark,
+      enabled,
+    });
     message.success(enabled ? '商品已启用' : '商品已停用');
     await load();
   } catch (e) {

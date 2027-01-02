@@ -76,7 +76,20 @@ async function save(): Promise<void> {
   saving.value = true;
   error.value = '';
   try {
-    const updated = await companyApi.update({ ...form });
+    // Only send update fields: extra DTO properties (e.g. updated_at) are rejected by the API.
+    const updated = await companyApi.update({
+      name: form.name,
+      short_name: form.short_name,
+      address: form.address,
+      phone: form.phone,
+      email: form.email,
+      tax_no: form.tax_no,
+      bank_name: form.bank_name,
+      bank_account: form.bank_account,
+      logo_file_id: form.logo_file_id,
+      seal_file_id: form.seal_file_id,
+      signature_file_id: form.signature_file_id,
+    });
     Object.assign(form, updated);
     savedAt.value = updated.updated_at;
     message.success('公司信息已保存');

@@ -1,6 +1,7 @@
 mod auth;
 mod http;
 mod keychain;
+mod printing;
 mod state;
 
 use std::path::PathBuf;
@@ -393,98 +394,36 @@ async fn print_pdf(
     pdf_base64: String,
     file_name: String,
     printer: Option<String>,
+    paper: Option<String>,
 ) -> Result<(), ClientError> {
     tauri::async_runtime::spawn_blocking(move || -> Result<(), String> {
         let bytes = decode_pdf_base64(&pdf_base64)?;
         let path = temp_pdf_path(&file_name);
         std::fs::write(&path, &bytes).map_err(|e| format!("写入临时 PDF 失败：{e}"))?;
-        print_file(&path, printer.as_deref())
+        printing::send_to_printer(
+            &path.to_string_lossy(),
+            printer.as_deref().unwrap_or(""),
+            paper.as_deref().unwrap_or(""),
+        )
     })
     .await
     .map_err(|e| ClientError::internal(format!("打印任务失败：{e}")))?
     .map_err(ClientError::internal)
 }
 
-#[cfg(windows)]
-fn print_file(path: &std::path::Path, printer: Option<&str>) -> Result<(), String> {
-    let file = ps_quote(&path.to_string_lossy());
-    let script = match printer {
-        Some(p) if !p.trim().is_empty() => format!(
-            "try {{ Start-Process -FilePath {file} -Verb PrintTo -ArgumentList @({}) -ErrorAction Stop }} catch {{ [Console]::Error.WriteLine($_.Exception.Message); exit 1 }}",
-            ps_quote(p.trim())
-        ),
-        _ => format!(
-            "try {{ Start-Process -FilePath {file} -Verb Print -ErrorAction Stop }} catch {{ [Console]::Error.WriteLine($_.Exception.Message); exit 1 }}"
-        ),
-    };
-    let output = powershell(&script)
-        .output()
-        .map_err(|e| format!("无法启动打印：{e}"))?;
-    if output.status.success() {
-        Ok(())
-    } else {
-        Err(format!(
-            "无法调用系统打印：{}（可改用「打开」后在阅读器中打印）",
-            String::from_utf8_lossy(&output.stderr).trim()
-        ))
-    }
-}
-
-#[cfg(not(windows))]
-fn print_file(path: &std::path::Path, printer: Option<&str>) -> Result<(), String> {
-    let mut cmd = Command::new("lp");
-    if let Some(p) = printer {
-        if !p.trim().is_empty() {
-            cmd.arg("-d").arg(p.trim());
-        }
-    }
-    cmd.arg(path);
-    let status = cmd.status().map_err(|e| format!("无法调用系统打印：{e}"))?;
-    if status.success() {
-        Ok(())
-    } else {
-        Err("打印命令执行失败".into())
-    }
-}
-
 #[tauri::command]
-async fn list_printers() -> Result<Vec<String>, ClientError> {
-    tauri::async_runtime::spawn_blocking(query_printers)
+async fn list_printers() -> Result<Vec<printing::PrinterInfo>, ClientError> {
+    tauri::async_runtime::spawn_blocking(printing::list_printers_blocking)
         .await
         .map_err(|e| ClientError::internal(format!("获取打印机失败：{e}")))?
         .map_err(ClientError::internal)
 }
 
-#[cfg(windows)]
-fn query_printers() -> Result<Vec<String>, String> {
-    let output = powershell("Get-Printer | Select-Object -ExpandProperty Name")
-        .output()
-        .map_err(|e| format!("无法获取打印机列表：{e}"))?;
-    if !output.status.success() {
-        return Err("无法获取打印机列表".into());
-    }
-    let raw = String::from_utf8_lossy(&output.stdout);
-    let mut names: Vec<String> = raw
-        .lines()
-        .map(|l| l.trim().to_string())
-        .filter(|l| !l.is_empty())
-        .collect();
-    names.sort();
-    names.dedup();
-    Ok(names)
-}
-
-#[cfg(not(windows))]
-fn query_printers() -> Result<Vec<String>, String> {
-    let output = Command::new("lpstat")
-        .arg("-a")
-        .output()
-        .map_err(|e| format!("无法获取打印机列表：{e}"))?;
-    let raw = String::from_utf8_lossy(&output.stdout);
-    Ok(raw
-        .lines()
-        .filter_map(|l| l.split_whitespace().next().map(|s| s.to_string()))
-        .collect())
+#[tauri::command]
+async fn list_papers(printer: Option<String>) -> Result<Vec<printing::PaperForm>, ClientError> {
+    tauri::async_runtime::spawn_blocking(move || printing::list_papers_blocking(printer.as_deref()))
+        .await
+        .map_err(|e| ClientError::internal(format!("获取纸张列表失败：{e}")))
 }
 
 #[derive(Serialize)]
@@ -529,6 +468,7 @@ pub fn run() {
             open_pdf,
             print_pdf,
             list_printers,
+            list_papers,
             system_info
         ])
         .run(tauri::generate_context!())

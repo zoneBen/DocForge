@@ -122,7 +122,21 @@ async function save(): Promise<void> {
 async function toggleEnabled(c: CustomerDTO, enabled: boolean): Promise<void> {
   try {
     const full = await customersApi.get(c.id);
-    await customersApi.update(c.id, { ...full, enabled });
+    // 只提交可编辑字段（id/created_at/doc_count 等 DTO 字段会被服务端拒绝）
+    await customersApi.update(c.id, {
+      code: full.code,
+      name: full.name,
+      short_name: full.short_name,
+      contact: full.contact,
+      phone: full.phone,
+      email: full.email,
+      address: full.address,
+      tax_no: full.tax_no,
+      bank_name: full.bank_name,
+      bank_account: full.bank_account,
+      remark: full.remark,
+      enabled,
+    });
     message.success(enabled ? '客户已启用' : '客户已停用');
     await load();
   } catch (e) {

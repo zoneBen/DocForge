@@ -290,14 +290,15 @@ func Seed(ctx context.Context, db *sql.DB, logger *slog.Logger) error {
 	store := NewStore(db, clock.System{})
 	created := 0
 	for _, bt := range builtinTemplates() {
-		docTypeID, _, fields, err := store.GetDocTypeLiteByCode(ctx, bt.DocTypeCode)
+		docTypeID, _, fields, schema, err := store.GetDocTypeLiteByCode(ctx, bt.DocTypeCode)
 		if err != nil {
 			if errors.Is(err, ErrNotFound) {
 				continue
 			}
 			return err
 		}
-		vctx := &ValidationContext{CustomKeys: map[string]string{}}
+		info := schema
+		vctx := &ValidationContext{CustomKeys: map[string]string{}, Info: &info}
 		for _, f := range fields {
 			vctx.CustomKeys[f.Key] = f.Label
 		}

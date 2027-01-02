@@ -15,6 +15,8 @@ const (
 	PermCustomerEdit  = "masterdata.customer.edit"
 	PermProductView   = "masterdata.product.view"
 	PermProductEdit   = "masterdata.product.edit"
+	PermEmployeeView  = "masterdata.employee.view"
+	PermEmployeeEdit  = "masterdata.employee.edit"
 	PermPriceMemoView = "price_memo.view"
 	PermPriceMemoEdit = "price_memo.write"
 
@@ -46,6 +48,7 @@ const (
 var allPermissions = []string{
 	PermCustomerView, PermCustomerEdit,
 	PermProductView, PermProductEdit,
+	PermEmployeeView, PermEmployeeEdit,
 	PermPriceMemoView, PermPriceMemoEdit,
 	PermCompanyView, PermCompanyManage,
 	PermDocView, PermDocCreate, PermDocEdit, PermDocConfirm, PermDocVoid, PermDocPrint,
@@ -60,6 +63,7 @@ var rolePermissions = map[string][]string{
 	RoleClerk: {
 		PermCustomerView, PermCustomerEdit,
 		PermProductView, PermProductEdit,
+		PermEmployeeView, PermEmployeeEdit,
 		PermPriceMemoView, PermPriceMemoEdit,
 		PermCompanyView,
 		PermDocView, PermDocCreate, PermDocEdit, PermDocConfirm, PermDocVoid, PermDocPrint,
@@ -71,6 +75,7 @@ var rolePermissions = map[string][]string{
 	RoleViewer: {
 		PermCustomerView,
 		PermProductView,
+		PermEmployeeView,
 		PermPriceMemoView,
 		PermCompanyView,
 		PermDocView, PermDocPrint,

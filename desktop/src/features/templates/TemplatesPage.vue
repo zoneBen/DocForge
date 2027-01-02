@@ -87,6 +87,9 @@ async function loadRefs(): Promise<void> {
 onMounted(async () => {
   await loadRefs();
   await load();
+  if (route.query.create === '1' && session.can('template.write')) {
+    openCreate();
+  }
 });
 
 watch([docTypeFilter, statusFilter], () => {

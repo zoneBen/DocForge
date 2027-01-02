@@ -29,6 +29,17 @@ export interface DownloadOutcome {
   contentType: string;
 }
 
+export interface PrinterInfo {
+  name: string;
+  isDefault: boolean;
+}
+
+export interface PaperForm {
+  name: string;
+  widthMm: number;
+  heightMm: number;
+}
+
 export function isTauriRuntime(): boolean {
   return typeof window !== 'undefined' && ('__TAURI_INTERNALS__' in window || '__TAURI__' in window);
 }
@@ -335,17 +346,29 @@ export const transport = {
     window.open(URL.createObjectURL(blob), '_blank');
   },
 
-  async printPdf(pdfBase64: string, fileName: string, printer?: string): Promise<void> {
+  async printPdf(pdfBase64: string, fileName: string, printer?: string, paper?: string): Promise<void> {
     if (isTauriRuntime()) {
-      await tauriInvoke<void>('print_pdf', { pdfBase64, fileName, printer: printer ?? null });
+      await tauriInvoke<void>('print_pdf', {
+        pdfBase64,
+        fileName,
+        printer: printer && printer.trim() ? printer.trim() : null,
+        paper: paper && paper.trim() ? paper.trim() : null,
+      });
       return;
     }
     throw { code: 'NOT_DESKTOP', message: '直接打印仅在 DocForge 桌面客户端中可用，请使用「另存为 PDF」后打印' } satisfies TransportError;
   },
 
-  async listPrinters(): Promise<string[]> {
+  async listPrinters(): Promise<PrinterInfo[]> {
     if (isTauriRuntime()) {
-      return tauriInvoke<string[]>('list_printers');
+      return tauriInvoke<PrinterInfo[]>('list_printers');
+    }
+    return [];
+  },
+
+  async listPapers(printer?: string): Promise<PaperForm[]> {
+    if (isTauriRuntime()) {
+      return tauriInvoke<PaperForm[]>('list_papers', { printer: printer && printer.trim() ? printer.trim() : null });
     }
     return [];
   },

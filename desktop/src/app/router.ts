@@ -22,6 +22,7 @@ const routes = [
       { path: 'customers', name: 'customers', component: () => import('@/features/masterdata/CustomersPage.vue'), meta: { title: '客户管理', permission: 'masterdata.customer.view' } },
       { path: 'customers/:id', name: 'customer-detail', component: () => import('@/features/masterdata/CustomerDetailPage.vue'), meta: { title: '客户详情', permission: 'masterdata.customer.view' } },
       { path: 'products', name: 'products', component: () => import('@/features/masterdata/ProductsPage.vue'), meta: { title: '商品管理', permission: 'masterdata.product.view' } },
+      { path: 'employees', name: 'employees', component: () => import('@/features/masterdata/EmployeesPage.vue'), meta: { title: '员工管理', permission: 'masterdata.employee.view' } },
       { path: 'price-memory', name: 'price-memory', component: () => import('@/features/masterdata/PriceMemoryPage.vue'), meta: { title: '价格备注记忆', permission: 'price_memo.view' } },
       { path: 'doc-types', name: 'doc-types', component: () => import('@/features/doctypes/DocTypesPage.vue'), meta: { title: '单据类型', permission: 'doc_type.view' } },
       { path: 'clauses', name: 'clauses', component: () => import('@/features/clauses/ClausesPage.vue'), meta: { title: '条款库', permission: 'clause.view' } },

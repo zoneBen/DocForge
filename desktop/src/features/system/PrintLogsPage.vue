@@ -1,12 +1,12 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue';
-import { Button, Input, Modal, Table, Tag, message } from 'ant-design-vue';
+import { Button, Input, Table, Tag, message } from 'ant-design-vue';
 import type { ColumnsType } from 'ant-design-vue/es/table';
 import { printLogsApi } from '@/api';
 import type { PrintLogDTO } from '@/api/types';
 import { describeError } from '@/utils/errors';
 import { formatDateTime } from '@/utils/format';
-import PdfPreview from '@/components/PdfPreview.vue';
+import PrintPreviewModal from '@/components/PrintPreviewModal.vue';
 
 const loading = ref(false);
 const rows = ref<PrintLogDTO[]>([]);
@@ -16,7 +16,9 @@ const pageSize = ref(20);
 const documentId = ref('');
 
 const previewOpen = ref(false);
-const previewBytes = ref<Uint8Array | null>(null);
+const previewBase64 = ref('');
+const previewFileName = ref('');
+const previewTitle = ref('打印文件预览');
 const previewInfo = ref('');
 
 const columns: ColumnsType = [
@@ -29,7 +31,7 @@ const columns: ColumnsType = [
   { title: '份数', dataIndex: 'copies', width: 60, align: 'center' },
   { title: '页数', dataIndex: 'page_count', width: 60, align: 'center' },
   { title: '结果', dataIndex: 'result', width: 90 },
-  { title: '操作', dataIndex: 'actions', width: 110, fixed: 'right' },
+  { title: '操作', dataIndex: 'actions', width: 130, fixed: 'right' },
 ];
 
 async function load(): Promise<void> {
@@ -61,11 +63,10 @@ function onTableChange(p: { current?: number; pageSize?: number }): void {
 async function openFile(log: PrintLogDTO): Promise<void> {
   try {
     const res = await printLogsApi.file(log.id);
-    const bin = atob(res.base64);
-    const bytes = new Uint8Array(bin.length);
-    for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
-    previewBytes.value = bytes;
-    previewInfo.value = `${log.doc_no} · 模板 ${log.template_name || '-'} v${log.template_version} · ${log.page_count} 页`;
+    previewBase64.value = res.base64;
+    previewFileName.value = `${log.doc_no}-${log.id}.pdf`;
+    previewTitle.value = `打印记录 · ${log.doc_no}`;
+    previewInfo.value = `模板 ${log.template_name || '-'} v${log.template_version} · ${log.page_count} 页 · 可重新选择打印机/纸张打印`;
     previewOpen.value = true;
   } catch (e) {
     message.error(describeError(e));
@@ -109,17 +110,20 @@ async function openFile(log: PrintLogDTO): Promise<void> {
             <span v-if="record.result !== 'SUCCESS'" class="error-text" :title="record.error_message">{{ record.error_message }}</span>
           </template>
           <template v-else-if="column.dataIndex === 'actions'">
-            <Button v-if="record.file_id" size="small" type="link" @click="openFile(record as PrintLogDTO)">预览 PDF</Button>
+            <Button v-if="record.file_id" size="small" type="link" @click="openFile(record as PrintLogDTO)">预览 / 打印</Button>
             <span v-else class="df-muted">-</span>
           </template>
         </template>
       </Table>
     </div>
 
-    <Modal v-model:open="previewOpen" title="打印文件预览" width="760px" :footer="null">
-      <div class="df-hint" style="margin-bottom: 8px">{{ previewInfo }}</div>
-      <PdfPreview :bytes="previewBytes" :min-height="420" />
-    </Modal>
+    <PrintPreviewModal
+      v-model:open="previewOpen"
+      :pdf-base64="previewBase64"
+      :file-name="previewFileName"
+      :title="previewTitle"
+      :info="previewInfo"
+    />
   </div>
 </template>
 

@@ -120,6 +120,7 @@ func Build(opts Options) *App {
 	files.Register(api, router, opts.Files)
 	company.Register(api, opts.Company)
 	masterdata.Register(api, opts.MasterData)
+	masterdata.RegisterEmployeeRoutes(api, opts.MasterData)
 	clauses.Register(api, opts.Clauses)
 	documents.Register(api, opts.Documents)
 	printing.Register(api, router, opts.Printing)

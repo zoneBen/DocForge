@@ -264,6 +264,12 @@ func (s *Service) CreateDocument(ctx context.Context, in CreateDocumentInput) (*
 		CreatedByName:   actorName(ctx),
 	}
 	applySnapshot(doc, snapshotFrom(cust))
+	if err := s.resolveEmployeeForCreate(ctx, doc, in.EmployeeID); err != nil {
+		return nil, err
+	}
+	if err := s.resolveCustomerEmployeeForCreate(ctx, doc, in.CustomerEmployeeID); err != nil {
+		return nil, err
+	}
 
 	tx, err := s.store.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -362,6 +368,13 @@ func (s *Service) UpdateDocument(ctx context.Context, id int64, in UpdateDocumen
 		return nil, apperr.ValidationField("customer_id", "客户不存在")
 	}
 	applySnapshot(&doc, snapshotFrom(cust))
+	customerChanged := doc.CustomerID != existing.CustomerID
+	if err := s.resolveEmployeeForUpdate(ctx, &doc, existing, in.EmployeeID); err != nil {
+		return nil, err
+	}
+	if err := s.resolveCustomerEmployeeForUpdate(ctx, &doc, existing, customerChanged, in.CustomerEmployeeID); err != nil {
+		return nil, err
+	}
 
 	if raw := strings.TrimSpace(in.TemplateID); raw != "" {
 		tid, err := parseID(raw)
@@ -773,6 +786,17 @@ func (s *Service) DuplicateDocument(ctx context.Context, id int64) (*DocumentDTO
 		CreatedByName: actorName(ctx),
 	}
 	applySnapshot(doc, snapshotFrom(cust))
+	// Keep the source document's chosen people snapshots (our employee and the
+	// customer-side contact) instead of the customer master defaults.
+	doc.CustomerContact = src.CustomerContact
+	doc.CustomerPhone = src.CustomerPhone
+	doc.CustomerEmail = src.CustomerEmail
+	doc.CustomerContactRole = src.CustomerContactRole
+	doc.CustomerEmployeeID = src.CustomerEmployeeID
+	doc.EmployeeID = src.EmployeeID
+	doc.EmployeeName = src.EmployeeName
+	doc.EmployeeRole = src.EmployeeRole
+	doc.EmployeePhone = src.EmployeePhone
 	if s.templates != nil {
 		if tid, ver, err := s.templates.ResolveDefaultTemplate(ctx, docType.ID, src.CustomerID); err == nil {
 			doc.TemplateID, doc.TemplateVersion = tid, ver

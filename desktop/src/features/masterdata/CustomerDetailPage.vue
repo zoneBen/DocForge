@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue';
+import { computed, onMounted, reactive, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
-import { Button, Select, Tabs, Tag, Spin, message } from 'ant-design-vue';
-import { customersApi, docTypesApi, templatesApi } from '@/api';
-import type { CustomerDTO, DocTypeDTO, TemplateBindingDTO, TemplateDTO } from '@/api/types';
+import { Button, Input, Modal, Popconfirm, Select, Switch, Table, Tabs, Tag, Spin, message } from 'ant-design-vue';
+import type { ColumnsType } from 'ant-design-vue/es/table';
+import { customerEmployeesApi, customersApi, docTypesApi, templatesApi } from '@/api';
+import type { CustomerDTO, CustomerEmployeeDTO, DocTypeDTO, TemplateBindingDTO, TemplateDTO } from '@/api/types';
 import { useSessionStore } from '@/stores/session';
 import { describeError } from '@/utils/errors';
 import ClauseBindingEditor from '@/components/ClauseBindingEditor.vue';
@@ -27,6 +28,36 @@ const bindings = ref<TemplateBindingDTO[]>([]);
 const selectedTemplateId = ref('');
 const savingTemplate = ref(false);
 
+// 联系人/员工
+const contacts = ref<CustomerEmployeeDTO[]>([]);
+const contactsLoading = ref(false);
+const contactOpen = ref(false);
+const editingContact = ref<CustomerEmployeeDTO | null>(null);
+const contactSaving = ref(false);
+const contactError = ref('');
+const contactForm = reactive({
+  name: '',
+  role: '销售',
+  phone: '',
+  email: '',
+  remark: '',
+  is_primary: false,
+  enabled: true,
+});
+
+const contactRoleOptions = ['销售', '仓库', '老板', '财务', '采购', '行政', '其他'].map((r) => ({ value: r, label: r }));
+
+const contactColumns: ColumnsType = [
+  { title: '姓名', dataIndex: 'name', width: 140 },
+  { title: '角色', dataIndex: 'role', width: 100 },
+  { title: '联系电话', dataIndex: 'phone', width: 140 },
+  { title: '邮箱', dataIndex: 'email', ellipsis: true },
+  { title: '主联系人', dataIndex: 'is_primary', width: 90, align: 'center' },
+  { title: '状态', dataIndex: 'enabled', width: 80 },
+  { title: '备注', dataIndex: 'remark', ellipsis: true },
+  { title: '操作', dataIndex: 'actions', width: 130, fixed: 'right' },
+];
+
 const currentTemplateBinding = computed(() => bindings.value.find((b) => b.doc_type_id === templateTypeId.value && b.customer_id === customerId.value));
 
 async function load(): Promise<void> {
@@ -37,7 +68,7 @@ async function load(): Promise<void> {
     docTypes.value = types;
     if (!clauseTypeId.value && types.length > 0) clauseTypeId.value = types[0].id;
     if (!templateTypeId.value && types.length > 0) templateTypeId.value = types[0].id;
-    await loadTemplates();
+    await Promise.all([loadTemplates(), loadContacts()]);
   } catch (e) {
     message.error(describeError(e));
   } finally {
@@ -54,6 +85,17 @@ async function loadTemplates(): Promise<void> {
     selectedTemplateId.value = currentTemplateBinding.value?.template_id ?? '';
   } catch (e) {
     message.error(describeError(e));
+  }
+}
+
+async function loadContacts(): Promise<void> {
+  contactsLoading.value = true;
+  try {
+    contacts.value = await customerEmployeesApi.list(customerId.value);
+  } catch (e) {
+    message.error(describeError(e));
+  } finally {
+    contactsLoading.value = false;
   }
 }
 
@@ -80,9 +122,80 @@ async function saveTemplateBinding(): Promise<void> {
 }
 
 async function clearTemplateBinding(): Promise<void> {
-  // Rebind a customer-specific slot to the doc type default template is not possible via delete API;
-  // inform the user instead.
   message.info('如需取消专属模板，请在「模板管理 → 绑定」中把该客户绑定改为其他模板；未绑定专属模板的客户会自动使用类型默认模板。');
+}
+
+function openCreateContact(): void {
+  editingContact.value = null;
+  contactError.value = '';
+  Object.assign(contactForm, {
+    name: '',
+    role: '销售',
+    phone: '',
+    email: '',
+    remark: '',
+    is_primary: contacts.value.length === 0,
+    enabled: true,
+  });
+  contactOpen.value = true;
+}
+
+function openEditContact(c: CustomerEmployeeDTO): void {
+  editingContact.value = c;
+  contactError.value = '';
+  Object.assign(contactForm, {
+    name: c.name,
+    role: c.role || '销售',
+    phone: c.phone,
+    email: c.email,
+    remark: c.remark,
+    is_primary: c.is_primary,
+    enabled: c.enabled,
+  });
+  contactOpen.value = true;
+}
+
+async function saveContact(): Promise<void> {
+  contactError.value = '';
+  if (!contactForm.name.trim()) {
+    contactError.value = '联系人姓名不能为空';
+    return;
+  }
+  contactSaving.value = true;
+  try {
+    const payload = {
+      name: contactForm.name.trim(),
+      role: contactForm.role,
+      phone: contactForm.phone,
+      email: contactForm.email,
+      remark: contactForm.remark,
+      is_primary: contactForm.is_primary,
+      enabled: contactForm.enabled,
+    };
+    if (editingContact.value) {
+      await customerEmployeesApi.update(editingContact.value.id, payload);
+      message.success('联系人已更新');
+    } else {
+      await customerEmployeesApi.create(customerId.value, payload);
+      message.success('联系人已创建');
+    }
+    contactOpen.value = false;
+    await loadContacts();
+  } catch (e) {
+    contactError.value = describeError(e);
+  } finally {
+    contactSaving.value = false;
+  }
+}
+
+async function removeContact(c: CustomerEmployeeDTO): Promise<void> {
+  try {
+    await customerEmployeesApi.remove(c.id);
+    message.success('联系人已删除');
+    await loadContacts();
+  } catch (e) {
+    message.error(describeError(e));
+  }
 }
 </script>
 
@@ -121,6 +234,49 @@ async function clearTemplateBinding(): Promise<void> {
             </div>
           </Tabs.TabPane>
 
+          <Tabs.TabPane key="contacts" tab="联系人 / 员工">
+            <div class="panel-toolbar">
+              <span class="df-muted">维护该客户方的多名员工/联系人及其角色（销售、仓库、老板等）；开单时可选择对方联系人，模板可用 <span v-pre>{{partner.contact}}</span>、<span v-pre>{{partner.contact_role}}</span>。</span>
+              <Button v-if="session.can('masterdata.customer.edit')" type="primary" @click="openCreateContact">＋ 新建联系人</Button>
+            </div>
+            <Table
+              :columns="contactColumns"
+              :data-source="contacts"
+              :loading="contactsLoading"
+              row-key="id"
+              size="middle"
+              :pagination="false"
+              :scroll="{ x: 900 }"
+            >
+              <template #bodyCell="{ column, record }">
+                <template v-if="column.dataIndex === 'role'">
+                  <Tag v-if="record.role" color="blue">{{ record.role }}</Tag>
+                  <span v-else class="df-muted">-</span>
+                </template>
+                <template v-else-if="column.dataIndex === 'is_primary'">
+                  <Tag v-if="record.is_primary" color="gold">主联系人</Tag>
+                  <span v-else class="df-muted">-</span>
+                </template>
+                <template v-else-if="column.dataIndex === 'enabled'">
+                  <Tag :color="record.enabled ? 'green' : 'default'">{{ record.enabled ? '启用' : '停用' }}</Tag>
+                </template>
+                <template v-else-if="column.dataIndex === 'email' || column.dataIndex === 'phone' || column.dataIndex === 'remark'">
+                  {{ record[column.dataIndex as string] || '-' }}
+                </template>
+                <template v-else-if="column.dataIndex === 'actions'">
+                  <template v-if="session.can('masterdata.customer.edit')">
+                    <Button size="small" type="link" @click="openEditContact(record as CustomerEmployeeDTO)">编辑</Button>
+                    <Popconfirm title="确定删除该联系人？" @confirm="removeContact(record as CustomerEmployeeDTO)">
+                      <Button size="small" type="link" danger>删除</Button>
+                    </Popconfirm>
+                  </template>
+                  <span v-else class="df-hint">只读</span>
+                </template>
+              </template>
+            </Table>
+            <div v-if="!contactsLoading && contacts.length === 0" class="df-empty">暂无联系人，点击「新建联系人」添加客户方的销售、仓库、老板等角色。</div>
+          </Tabs.TabPane>
+
           <Tabs.TabPane key="clauses" tab="默认条款">
             <div class="panel-toolbar">
               <span class="df-muted">按单据类型为该客户配置专属条款；专属组存在时整体覆盖类型默认条款组。</span>
@@ -155,6 +311,40 @@ async function clearTemplateBinding(): Promise<void> {
         </Tabs>
       </div>
     </Spin>
+
+    <Modal v-model:open="contactOpen" :title="editingContact ? '编辑联系人' : '新建联系人'" width="560px" :confirm-loading="contactSaving" ok-text="保存" cancel-text="取消" @ok="saveContact">
+      <div v-if="contactError" class="form-error">{{ contactError }}</div>
+      <div class="df-form-grid two">
+        <div class="df-field">
+          <label class="required">姓名</label>
+          <Input v-model:value="contactForm.name" placeholder="联系人姓名" />
+        </div>
+        <div class="df-field">
+          <label>角色</label>
+          <Select v-model:value="contactForm.role" :options="contactRoleOptions" />
+        </div>
+        <div class="df-field">
+          <label>联系电话</label>
+          <Input v-model:value="contactForm.phone" />
+        </div>
+        <div class="df-field">
+          <label>邮箱</label>
+          <Input v-model:value="contactForm.email" />
+        </div>
+        <div class="df-field">
+          <label>主联系人</label>
+          <div><Switch v-model:checked="contactForm.is_primary" checked-children="是" un-checked-children="否" /></div>
+        </div>
+        <div class="df-field">
+          <label>状态</label>
+          <div><Switch v-model:checked="contactForm.enabled" checked-children="启用" un-checked-children="停用" /></div>
+        </div>
+        <div class="df-field" style="grid-column: span 2">
+          <label>备注</label>
+          <Input v-model:value="contactForm.remark" />
+        </div>
+      </div>
+    </Modal>
   </div>
 </template>
 
@@ -181,5 +371,13 @@ async function clearTemplateBinding(): Promise<void> {
   display: flex;
   flex-direction: column;
   gap: 12px;
+}
+.form-error {
+  background: #fdecec;
+  color: #c03535;
+  padding: 8px 12px;
+  border-radius: 8px;
+  margin-bottom: 12px;
+  font-size: 13px;
 }
 </style>

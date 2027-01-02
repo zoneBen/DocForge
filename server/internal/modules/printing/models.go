@@ -10,6 +10,8 @@ import (
 	"strings"
 
 	"github.com/danielgtaylor/huma/v2"
+
+	"docforge/server/internal/modules/documents"
 )
 
 // Template lifecycle statuses.
@@ -281,6 +283,60 @@ type TemplateModel struct {
 type ValidationContext struct {
 	// CustomKeys maps custom field keys to labels; nil means "any key allowed".
 	CustomKeys map[string]string
+	// Info is the document type's information schema; nil means legacy (allow all).
+	Info *documents.InfoSchema
+}
+
+// LinesAllowed reports whether the doc type collects product lines.
+func (v *ValidationContext) LinesAllowed() bool {
+	return v == nil || v.Info == nil || v.Info.Items
+}
+
+// ClausesAllowed reports whether the doc type collects clauses.
+func (v *ValidationContext) ClausesAllowed() bool {
+	return v == nil || v.Info == nil || v.Info.Clauses
+}
+
+// EmployeeAllowed reports whether the doc type collects our-side employee info.
+func (v *ValidationContext) EmployeeAllowed() bool {
+	return v == nil || v.Info == nil || v.Info.Employee
+}
+
+// RemarkAllowed reports whether the doc type collects the document remark.
+func (v *ValidationContext) RemarkAllowed() bool {
+	return v == nil || v.Info == nil || v.Info.Remark
+}
+
+// LineFieldAllowed reports whether a product line column was selected for the type.
+func (v *ValidationContext) LineFieldAllowed(field string) bool {
+	if !v.LinesAllowed() {
+		return false
+	}
+	if v == nil || v.Info == nil {
+		return true
+	}
+	for _, f := range v.Info.ItemColumns {
+		if f == field {
+			return true
+		}
+	}
+	return false
+}
+
+// PartnerFieldAllowed reports whether a customer information field was selected.
+func (v *ValidationContext) PartnerFieldAllowed(field string) bool {
+	if v == nil || v.Info == nil {
+		return true
+	}
+	for _, f := range v.Info.CustomerFields {
+		if f == field {
+			return true
+		}
+	}
+	if v.Info.CustomerEmployee && (field == "contact" || field == "phone" || field == "email" || field == "contact_role") {
+		return true
+	}
+	return false
 }
 
 // IsDotMatrix reports whether the template targets a dot-matrix printer.
@@ -697,6 +753,9 @@ func validateBlock(b *Block, vctx *ValidationContext, localNames map[string]bool
 			return err
 		}
 	case "clauses":
+		if !vctx.ClausesAllowed() {
+			return fmt.Errorf("该单据类型未启用条款（请先在单据类型中选择需要填写的信息）")
+		}
 		if len(b.Title) > 128 {
 			return fmt.Errorf("条款区块标题不能超过 128 个字符")
 		}
@@ -854,6 +913,12 @@ func validateTable(b *Block, vctx *ValidationContext, localNames map[string]bool
 	if !ok {
 		return fmt.Errorf("明细表数据源仅支持 document.lines 或 document.clauses")
 	}
+	if b.Source == "document.lines" && !vctx.LinesAllowed() {
+		return fmt.Errorf("该单据类型未启用商品明细")
+	}
+	if b.Source == "document.clauses" && !vctx.ClausesAllowed() {
+		return fmt.Errorf("该单据类型未启用条款")
+	}
 	if len(b.Columns) == 0 || len(b.Columns) > 20 {
 		return fmt.Errorf("明细表需要 1 到 20 列")
 	}
@@ -872,6 +937,9 @@ func validateTable(b *Block, vctx *ValidationContext, localNames map[string]bool
 		label, exists := fields[col.Field]
 		if !exists {
 			return fmt.Errorf("明细表第 %d 列字段 %q 不在数据源 %s 中", i+1, col.Field, b.Source)
+		}
+		if b.Source == "document.lines" && !vctx.LineFieldAllowed(col.Field) {
+			return fmt.Errorf("该单据类型未选择明细列 %q", col.Field)
 		}
 		if col.Title == "" {
 			col.Title = label

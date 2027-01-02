@@ -7,8 +7,10 @@ import type {
   CompanyDTO,
   CustomerDefaults,
   CustomerDTO,
+  CustomerEmployeeDTO,
   DocTypeDTO,
   DocumentDTO,
+  EmployeeDTO,
   MemoryBatchItem,
   MemoryResolve,
   PriceMemoryDTO,
@@ -58,6 +60,39 @@ export const productsApi = {
   },
   remove(id: string): Promise<{ ok: boolean }> {
     return api.del(`/api/v1/products/${id}`);
+  },
+};
+
+export const employeesApi = {
+  list(query: Record<string, string | number | undefined>): Promise<PageResult<EmployeeDTO>> {
+    return api.get('/api/v1/employees', query);
+  },
+  get(id: string): Promise<EmployeeDTO> {
+    return api.get(`/api/v1/employees/${id}`);
+  },
+  create(input: Partial<EmployeeDTO>): Promise<EmployeeDTO> {
+    return api.post('/api/v1/employees', input);
+  },
+  update(id: string, input: Partial<EmployeeDTO>): Promise<EmployeeDTO> {
+    return api.put(`/api/v1/employees/${id}`, input);
+  },
+  remove(id: string): Promise<{ ok: boolean }> {
+    return api.del(`/api/v1/employees/${id}`);
+  },
+};
+
+export const customerEmployeesApi = {
+  list(customerId: string): Promise<CustomerEmployeeDTO[]> {
+    return api.get(`/api/v1/customers/${customerId}/employees`);
+  },
+  create(customerId: string, input: Partial<CustomerEmployeeDTO>): Promise<CustomerEmployeeDTO> {
+    return api.post(`/api/v1/customers/${customerId}/employees`, input);
+  },
+  update(id: string, input: Partial<CustomerEmployeeDTO>): Promise<CustomerEmployeeDTO> {
+    return api.put(`/api/v1/customer-employees/${id}`, input);
+  },
+  remove(id: string): Promise<{ ok: boolean }> {
+    return api.del(`/api/v1/customer-employees/${id}`);
   },
 };
 
@@ -158,6 +193,8 @@ export interface DocumentUpdatePayload {
   title?: string;
   doc_date?: string;
   customer_id?: string;
+  employee_id?: string;
+  customer_employee_id?: string;
   template_id?: string;
   remark?: string;
   custom_fields?: Record<string, string>;

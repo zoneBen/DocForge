@@ -92,6 +92,10 @@ func Seed(ctx context.Context, db *sql.DB, logger *slog.Logger) error {
 		return nil
 	}
 	created := 0
+	schemaJSON, err := json.Marshal(DefaultInfoSchema())
+	if err != nil {
+		return err
+	}
 	for _, bt := range builtinDocTypes() {
 		var id int64
 		err := db.QueryRowContext(ctx, `SELECT id FROM doc_type WHERE code = ?`, bt.Code).Scan(&id)
@@ -105,8 +109,8 @@ func Seed(ctx context.Context, db *sql.DB, logger *slog.Logger) error {
 				return mErr
 			}
 			res, inErr := db.ExecContext(ctx, `
-				INSERT INTO doc_type (code, name, builtin, enabled, number_rule_json, custom_fields_json, sort_no)
-				VALUES (?, ?, 1, 1, ?, ?, ?)`, bt.Code, bt.Name, string(ruleJSON), string(customJSON), bt.SortNo)
+				INSERT INTO doc_type (code, name, builtin, enabled, number_rule_json, custom_fields_json, schema_json, sort_no)
+				VALUES (?, ?, 1, 1, ?, ?, ?, ?)`, bt.Code, bt.Name, string(ruleJSON), string(customJSON), string(schemaJSON), bt.SortNo)
 			if inErr != nil {
 				return inErr
 			}
@@ -118,6 +122,11 @@ func Seed(ctx context.Context, db *sql.DB, logger *slog.Logger) error {
 		if err := ensureDefaultClauseBindings(ctx, db, id, bt.ClauseCodes); err != nil {
 			return err
 		}
+	}
+	// Upgrading rows created before schema_json existed: default to the full
+	// schema so existing templates and documents keep working unchanged.
+	if _, err := db.ExecContext(ctx, `UPDATE doc_type SET schema_json = ? WHERE schema_json IS NULL`, string(schemaJSON)); err != nil {
+		return err
 	}
 	if logger != nil && created > 0 {
 		logger.Info("seeded builtin doc types", "count", created)

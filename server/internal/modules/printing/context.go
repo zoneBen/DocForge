@@ -80,6 +80,10 @@ type PrintDocument struct {
 	CustomerTaxNo       string
 	CustomerBankName    string
 	CustomerBankAccount string
+	CustomerContactRole string
+	EmployeeName        string
+	EmployeeRole        string
+	EmployeePhone       string
 	CreatedByName       string
 	ConfirmedAt         *time.Time
 	VoidedAt            *time.Time
@@ -208,10 +212,15 @@ func BuildContext(pd *PrintDocument, company *CompanyData, userName string, now 
 		"contact": pd.CustomerContact, "phone": pd.CustomerPhone, "email": pd.CustomerEmail,
 		"address": pd.CustomerAddress, "tax_no": pd.CustomerTaxNo,
 		"bank_name": pd.CustomerBankName, "bank_account": pd.CustomerBankAccount,
+		"contact_role": pd.CustomerContactRole,
+	}
+	employee := map[string]any{
+		"name": pd.EmployeeName, "role": pd.EmployeeRole, "phone": pd.EmployeePhone,
 	}
 	return map[string]any{
 		"company":  companyMap(company),
 		"partner":  partner,
+		"employee": employee,
 		"document": doc,
 		"page":     map[string]any{"current": "1", "total": "1"},
 		"user":     map[string]any{"display_name": userName},
@@ -247,6 +256,10 @@ func BuildSampleData(docTypeCode, docTypeName string, customDefs []CustomFieldLi
 		CustomerTaxNo:       "91440300MA5EXAMPLE",
 		CustomerBankName:    "示例银行深圳分行",
 		CustomerBankAccount: "6222000011112222",
+		CustomerContactRole: "采购",
+		EmployeeName:        "李销售",
+		EmployeeRole:        "销售",
+		EmployeePhone:       "13900002222",
 		CreatedByName:       userName,
 		Lines: []PrintLine{
 			{LineNo: 1, ProductCode: "P0001", ProductName: "不锈钢螺丝", Spec: "M4×10", UnitName: "颗", Quantity: decimal.NewFromInt(100), UnitPrice: decimal.RequireFromString("0.5"), Amount: decimal.RequireFromString("50")},

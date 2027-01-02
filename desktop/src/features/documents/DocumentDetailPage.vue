@@ -1,14 +1,13 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
-import { Alert, Button, Input, Modal, Select, Spin, Tag, message } from 'ant-design-vue';
-import { docTypesApi, documentsApi } from '@/api';
-import type { DocTypeDTO, DocumentDTO } from '@/api/types';
-import { transport } from '@/api/transport';
+import { Alert, Button, Input, Modal, Spin, Tag, message } from 'ant-design-vue';
+import { docTypesApi, documentsApi, templatesApi } from '@/api';
+import type { DocTypeDTO, DocumentDTO, TemplateDTO } from '@/api/types';
 import { useSessionStore } from '@/stores/session';
 import { describeError } from '@/utils/errors';
 import { formatDateTime, formatMoney, formatQty, statusColor, statusLabel } from '@/utils/format';
-import PdfPreview from '@/components/PdfPreview.vue';
+import PrintPreviewModal from '@/components/PrintPreviewModal.vue';
 
 const route = useRoute();
 const router = useRouter();
@@ -19,13 +18,13 @@ const loading = ref(true);
 const loadError = ref('');
 const doc = ref<DocumentDTO | null>(null);
 const docType = ref<DocTypeDTO | null>(null);
+const templates = ref<TemplateDTO[]>([]);
 
 const pdfBase64 = ref('');
-const pdfBytes = ref<Uint8Array | null>(null);
 const pdfFileName = ref('document.pdf');
 const pdfLoading = ref(false);
-const printers = ref<string[]>([]);
-const printingTo = ref('');
+const previewOpen = ref(false);
+const previewInfo = ref('');
 
 const voidOpen = ref(false);
 const voidReason = ref('');
@@ -39,6 +38,11 @@ const customFields = computed(() => {
   const vals = doc.value?.custom_fields || {};
   return defs.map((d) => ({ label: d.label, value: vals[d.key] || '' }));
 });
+const previewDefaultPaper = computed(() => {
+  if (!doc.value) return '';
+  const tpl = templates.value.find((t) => t.id === doc.value?.template_id);
+  return tpl?.model?.page?.paper_name || '';
+});
 
 async function load(): Promise<void> {
   loading.value = true;
@@ -46,8 +50,12 @@ async function load(): Promise<void> {
   try {
     const d = await documentsApi.get(docId);
     doc.value = d;
-    docType.value = await docTypesApi.get(d.doc_type_id);
-    await loadPdf();
+    const [dt, tpls] = await Promise.all([
+      docTypesApi.get(d.doc_type_id),
+      templatesApi.list(d.doc_type_id).catch(() => [] as TemplateDTO[]),
+    ]);
+    docType.value = dt;
+    templates.value = tpls;
   } catch (e) {
     loadError.value = describeError(e);
   } finally {
@@ -55,89 +63,40 @@ async function load(): Promise<void> {
   }
 }
 
-function bytesFromBase64(b64: string): Uint8Array {
-  const bin = atob(b64);
-  const bytes = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
-  return bytes;
-}
+onMounted(() => {
+  void load();
+});
 
-async function loadPdf(): Promise<void> {
-  if (!doc.value) return;
+async function fetchPdf(): Promise<boolean> {
+  if (!doc.value) return false;
   pdfLoading.value = true;
   try {
     if (doc.value.status === 'DRAFT') {
       const res = await documentsApi.render(docId, doc.value.template_id || undefined, 1);
       pdfBase64.value = res.pdf_base64;
       pdfFileName.value = res.file_name;
-      pdfBytes.value = bytesFromBase64(res.pdf_base64);
+      previewInfo.value = `${doc.value.doc_no} · ${res.page_count} 页 · 模板 v${res.template_version}`;
     } else {
       const res = await documentsApi.pdf(docId);
       pdfBase64.value = res.base64;
-      pdfBytes.value = bytesFromBase64(res.base64);
       pdfFileName.value = `${doc.value.doc_no}.pdf`;
+      previewInfo.value = `${doc.value.doc_no} · 归档 PDF`;
     }
+    return true;
   } catch (e) {
     message.error(describeError(e));
+    return false;
   } finally {
     pdfLoading.value = false;
   }
 }
 
-async function loadPrinters(): Promise<void> {
-  try {
-    printers.value = await transport.listPrinters();
-  } catch {
-    printers.value = [];
+async function openPreview(): Promise<void> {
+  if (!pdfBase64.value) {
+    const ok = await fetchPdf();
+    if (!ok) return;
   }
-}
-
-onMounted(() => {
-  void load();
-  void loadPrinters();
-});
-
-async function savePdf(): Promise<void> {
-  if (!pdfBase64.value) return;
-  try {
-    const path = await transport.savePdf(pdfBase64.value, pdfFileName.value);
-    if (path) message.success(`已保存：${path}`);
-  } catch (e) {
-    message.error(describeError(e));
-  }
-}
-
-async function openPdf(): Promise<void> {
-  if (!pdfBase64.value) return;
-  try {
-    await transport.openPdf(pdfBase64.value, pdfFileName.value);
-  } catch (e) {
-    message.error(describeError(e));
-  }
-}
-
-async function printDefault(): Promise<void> {
-  if (!pdfBase64.value) return;
-  try {
-    await transport.printPdf(pdfBase64.value, pdfFileName.value);
-    message.success('已发送到系统打印');
-  } catch (e) {
-    message.error(describeError(e));
-  }
-}
-
-async function printTo(printer: unknown): Promise<void> {
-  const name = printer ? String(printer) : '';
-  if (!name || !pdfBase64.value) return;
-  printingTo.value = name;
-  try {
-    await transport.printPdf(pdfBase64.value, pdfFileName.value, name);
-    message.success(`已发送到打印机：${name}`);
-  } catch (e) {
-    message.error(describeError(e));
-  } finally {
-    printingTo.value = '';
-  }
+  previewOpen.value = true;
 }
 
 async function duplicate(): Promise<void> {
@@ -173,7 +132,8 @@ async function archive(): Promise<void> {
   try {
     await documentsApi.archive(docId);
     message.success('已重新归档 PDF');
-    await loadPdf();
+    pdfBase64.value = '';
+    await fetchPdf();
   } catch (e) {
     message.error(describeError(e));
   } finally {
@@ -183,6 +143,17 @@ async function archive(): Promise<void> {
 
 function dash(v: string | undefined): string {
   return v && v.trim() ? v : '-';
+}
+
+function employeeDisplay(d: DocumentDTO): string {
+  if (!d.employee_name) return '-';
+  const role = d.employee_role ? `（${d.employee_role}）` : '';
+  const phone = d.employee_phone ? ` · ${d.employee_phone}` : '';
+  return `${d.employee_name}${role}${phone}`;
+}
+
+function contactRoleDisplay(d: DocumentDTO): string {
+  return d.customer_contact_role || '-';
 }
 </script>
 
@@ -201,6 +172,7 @@ function dash(v: string | undefined): string {
           </div>
           <div class="df-toolbar">
             <Button @click="router.push('/documents')">返回列表</Button>
+            <Button type="primary" ghost :loading="pdfLoading || archiving" @click="openPreview">打印预览</Button>
             <Button v-if="doc.status === 'DRAFT' && session.can('document.edit')" type="primary" @click="router.push(`/documents/${doc.id}/edit`)">编辑草稿</Button>
             <Button v-if="session.can('document.create')" @click="duplicate">复制为新草稿</Button>
             <Button v-if="doc.status === 'CONFIRMED' && session.can('document.print')" :loading="archiving" @click="archive">重新归档</Button>
@@ -210,113 +182,100 @@ function dash(v: string | undefined): string {
 
         <Alert v-if="doc.status === 'VOID'" type="warning" show-icon :message="`单据已作废：${doc.void_reason || '无原因'}（${formatDateTime(doc.voided_at)}）`" style="margin-bottom: 12px" />
 
-        <div class="detail-grid">
-          <div class="detail-main">
-            <div class="df-card">
-              <h3 class="df-card-title">单据信息</h3>
-              <div class="df-form-grid four">
-                <div class="info-item"><span>单据类型</span>{{ doc.doc_type_name }}</div>
-                <div class="info-item"><span>单据编号</span>{{ doc.doc_no }}</div>
-                <div class="info-item"><span>单据日期</span>{{ doc.doc_date }}</div>
-                <div class="info-item"><span>状态</span>{{ statusLabel(doc.status) }}</div>
-                <div class="info-item"><span>客户</span>{{ doc.customer_name }}</div>
-                <div class="info-item"><span>联系人</span>{{ dash(doc.customer_contact) }}</div>
-                <div class="info-item"><span>联系电话</span>{{ dash(doc.customer_phone) }}</div>
-                <div class="info-item"><span>客户地址</span>{{ dash(doc.customer_address) }}</div>
-                <template v-for="f in customFields" :key="f.label">
-                  <div class="info-item"><span>{{ f.label }}</span>{{ dash(f.value) }}</div>
-                </template>
-                <div class="info-item" style="grid-column: span 2"><span>单据备注</span>{{ dash(doc.remark) }}</div>
-                <div class="info-item"><span>制单人</span>{{ dash(doc.created_by_name) }}</div>
-                <div class="info-item">
-                  <span>确认信息</span>{{ doc.confirmed_at ? `${doc.confirmed_by_name || ''} ${formatDateTime(doc.confirmed_at)}` : '-' }}
-                </div>
-              </div>
-            </div>
-
-            <div class="df-card">
-              <h3 class="df-card-title">商品明细</h3>
-              <div class="table-wrap">
-                <table class="detail-table">
-                  <thead>
-                    <tr>
-                      <th style="width: 48px">序号</th>
-                      <th>商品编码</th>
-                      <th>商品名称</th>
-                      <th>规格</th>
-                      <th>单位</th>
-                      <th class="right">数量</th>
-                      <th class="right">单价</th>
-                      <th class="right">金额</th>
-                      <th>备注</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    <tr v-for="l in lines" :key="l.line_no">
-                      <td class="center">{{ l.line_no }}</td>
-                      <td>{{ l.product_code }}</td>
-                      <td>{{ l.product_name }}</td>
-                      <td>{{ l.spec }}</td>
-                      <td class="center">{{ l.unit_name }}</td>
-                      <td class="right">{{ formatQty(l.quantity) }}</td>
-                      <td class="right">{{ formatMoney(l.unit_price) }}</td>
-                      <td class="right df-money">{{ formatMoney(l.amount) }}</td>
-                      <td>{{ l.remark }}</td>
-                    </tr>
-                    <tr v-if="lines.length === 0"><td colspan="9" class="center df-muted" style="padding: 18px">无明细</td></tr>
-                  </tbody>
-                  <tfoot>
-                    <tr>
-                      <td colspan="5">合计数量：{{ formatQty(doc.total_qty) }}</td>
-                      <td colspan="3" class="right df-money">合计金额：￥{{ formatMoney(doc.total_amount) }}</td>
-                      <td>{{ doc.total_amount_cn }}</td>
-                    </tr>
-                  </tfoot>
-                </table>
-              </div>
-            </div>
-
-            <div class="df-card">
-              <h3 class="df-card-title">条款</h3>
-              <div v-if="clauses.length === 0" class="df-empty" style="padding: 18px 0">无条款</div>
-              <div v-for="(c, i) in clauses" :key="i" class="detail-clause">
-                <span class="clause-no">{{ i + 1 }}</span>
-                <div>
-                  <div v-if="c.title" class="clause-title">{{ c.title }}</div>
-                  <div class="clause-content">{{ c.content }}</div>
-                </div>
+        <div class="detail-main">
+          <div class="df-card">
+            <h3 class="df-card-title">单据信息</h3>
+            <div class="df-form-grid four">
+              <div class="info-item"><span>单据类型</span>{{ doc.doc_type_name }}</div>
+              <div class="info-item"><span>单据编号</span>{{ doc.doc_no }}</div>
+              <div class="info-item"><span>单据日期</span>{{ doc.doc_date }}</div>
+              <div class="info-item"><span>状态</span>{{ statusLabel(doc.status) }}</div>
+              <div class="info-item"><span>客户</span>{{ doc.customer_name }}</div>
+              <div class="info-item"><span>联系人</span>{{ dash(doc.customer_contact) }}</div>
+              <div class="info-item"><span>联系人角色</span>{{ contactRoleDisplay(doc) }}</div>
+              <div class="info-item"><span>联系电话</span>{{ dash(doc.customer_phone) }}</div>
+              <div class="info-item"><span>经手员工</span>{{ employeeDisplay(doc) }}</div>
+              <div class="info-item"><span>客户地址</span>{{ dash(doc.customer_address) }}</div>
+              <div class="info-item"><span>邮箱</span>{{ dash(doc.customer_email) }}</div>
+              <div class="info-item"><span>税号</span>{{ dash(doc.customer_tax_no) }}</div>
+              <div class="info-item"><span>开户行</span>{{ dash(doc.customer_bank_name) }}</div>
+              <div class="info-item"><span>银行账号</span>{{ dash(doc.customer_bank_account) }}</div>
+              <template v-for="f in customFields" :key="f.label">
+                <div class="info-item"><span>{{ f.label }}</span>{{ dash(f.value) }}</div>
+              </template>
+              <div class="info-item" style="grid-column: span 2"><span>单据备注</span>{{ dash(doc.remark) }}</div>
+              <div class="info-item"><span>制单人</span>{{ dash(doc.created_by_name) }}</div>
+              <div class="info-item">
+                <span>确认信息</span>{{ doc.confirmed_at ? `${doc.confirmed_by_name || ''} ${formatDateTime(doc.confirmed_at)}` : '-' }}
               </div>
             </div>
           </div>
 
-          <aside class="detail-side">
-            <div class="df-card preview-card">
-              <div class="preview-head">
-                <h3 class="df-card-title" style="margin: 0">打印预览</h3>
-                <Button size="small" :loading="pdfLoading" @click="loadPdf">刷新</Button>
-              </div>
-              <div class="df-toolbar" style="gap: 6px">
-                <Button size="small" type="primary" :disabled="!pdfBase64" @click="savePdf">另存为 PDF</Button>
-                <Button size="small" :disabled="!pdfBase64" @click="openPdf">打开</Button>
-                <Button size="small" :disabled="!pdfBase64 || !session.can('document.print')" @click="printDefault">打印</Button>
-              </div>
-              <Select
-                v-if="printers.length > 0 && session.can('document.print')"
-                :value="printingTo || undefined"
-                placeholder="选择打印机直接打印"
-                size="small"
-                style="width: 100%"
-                :loading="Boolean(printingTo)"
-                :options="printers.map((p) => ({ value: p, label: p }))"
-                @change="printTo"
-              />
-              <div class="df-hint">{{ doc.status === 'CONFIRMED' || doc.status === 'VOID' ? '已确认单据优先展示归档 PDF' : '草稿预览使用当前内容与选定模板生成' }}</div>
-              <PdfPreview :bytes="pdfBytes" :empty-text="pdfLoading ? '正在生成预览…' : '暂无预览'" :min-height="360" />
+          <div class="df-card">
+            <h3 class="df-card-title">商品明细</h3>
+            <div v-if="lines.length === 0" class="df-empty" style="padding: 18px 0">无明细</div>
+            <div v-else class="table-wrap">
+              <table class="detail-table">
+                <thead>
+                  <tr>
+                    <th style="width: 48px">序号</th>
+                    <th>商品编码</th>
+                    <th>商品名称</th>
+                    <th>规格</th>
+                    <th>单位</th>
+                    <th class="right">数量</th>
+                    <th class="right">单价</th>
+                    <th class="right">金额</th>
+                    <th>备注</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr v-for="l in lines" :key="l.line_no">
+                    <td class="center">{{ l.line_no }}</td>
+                    <td>{{ l.product_code }}</td>
+                    <td>{{ l.product_name }}</td>
+                    <td>{{ l.spec }}</td>
+                    <td class="center">{{ l.unit_name }}</td>
+                    <td class="right">{{ formatQty(l.quantity) }}</td>
+                    <td class="right">{{ formatMoney(l.unit_price) }}</td>
+                    <td class="right df-money">{{ formatMoney(l.amount) }}</td>
+                    <td>{{ l.remark }}</td>
+                  </tr>
+                </tbody>
+                <tfoot>
+                  <tr>
+                    <td colspan="5">合计数量：{{ formatQty(doc.total_qty) }}</td>
+                    <td colspan="3" class="right df-money">合计金额：￥{{ formatMoney(doc.total_amount) }}</td>
+                    <td>{{ doc.total_amount_cn }}</td>
+                  </tr>
+                </tfoot>
+              </table>
             </div>
-          </aside>
+          </div>
+
+          <div class="df-card">
+            <h3 class="df-card-title">条款</h3>
+            <div v-if="clauses.length === 0" class="df-empty" style="padding: 18px 0">无条款</div>
+            <div v-for="(c, i) in clauses" :key="i" class="detail-clause">
+              <span class="clause-no">{{ i + 1 }}</span>
+              <div>
+                <div v-if="c.title" class="clause-title">{{ c.title }}</div>
+                <div class="clause-content">{{ c.content }}</div>
+              </div>
+            </div>
+          </div>
         </div>
       </template>
     </Spin>
+
+    <PrintPreviewModal
+      v-model:open="previewOpen"
+      :pdf-base64="pdfBase64"
+      :file-name="pdfFileName"
+      :title="`打印预览 · ${doc?.doc_no || ''}`"
+      :default-paper="previewDefaultPaper"
+      :info="previewInfo"
+    />
 
     <Modal v-model:open="voidOpen" title="作废单据" :confirm-loading="voiding" ok-text="确认作废" ok-type="danger" cancel-text="取消" @ok="submitVoid">
       <Alert type="warning" show-icon message="作废后单据不可恢复、不可重新确认，单号保留并带作废水印打印。" style="margin-bottom: 12px" />
@@ -329,21 +288,11 @@ function dash(v: string | undefined): string {
 </template>
 
 <style scoped>
-.detail-grid {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) 400px;
-  gap: 14px;
-  align-items: start;
-}
 .detail-main {
   display: flex;
   flex-direction: column;
   gap: 14px;
   min-width: 0;
-}
-.detail-side {
-  position: sticky;
-  top: calc(var(--df-topbar-height) + 12px);
 }
 .info-item {
   display: flex;
@@ -420,23 +369,5 @@ function dash(v: string | undefined): string {
   color: #4b5563;
   font-size: 13px;
   line-height: 1.7;
-}
-.preview-card {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-.preview-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-}
-@media (max-width: 1280px) {
-  .detail-grid {
-    grid-template-columns: 1fr;
-  }
-  .detail-side {
-    position: static;
-  }
 }
 </style>

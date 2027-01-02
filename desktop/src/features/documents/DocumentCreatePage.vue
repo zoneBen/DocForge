@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
-import { Alert, Button, Select, Input, message, Spin } from 'ant-design-vue';
-import { customersApi, docTypesApi, documentsApi, templatesApi } from '@/api';
+import { Alert, Button, Input, Select, message, Spin } from 'ant-design-vue';
+import { clausesApi, customersApi, docTypesApi, documentsApi, templatesApi } from '@/api';
 import type { ClauseDTO, CustomerDTO, CustomerDefaults, DocTypeDTO, TemplateDTO } from '@/api/types';
 import { describeError } from '@/utils/errors';
 import { todayString } from '@/utils/format';
@@ -31,7 +31,7 @@ async function loadRefs(): Promise<void> {
     const [types, custs, lib] = await Promise.all([
       docTypesApi.list(true),
       customersApi.list({ page: 1, page_size: 200, enabled: 'true' }),
-      (await import('@/api')).clausesApi.list({ page_size: 200, enabled: 'true' }),
+      clausesApi.list({ page_size: 200, enabled: 'true' }),
     ]);
     docTypes.value = types;
     customers.value = custs.items;
@@ -130,77 +130,59 @@ async function createDraft(): Promise<void> {
     <div class="page-heading">
       <div>
         <h2>新建单据</h2>
-        <div class="subtitle">选择单据类型与客户，系统将自动分配单号并套用默认模板与条款。</div>
+        <div class="subtitle">选择单据类型与客户，系统将自动分配单号，并按所选信息套用默认模板与条款。</div>
       </div>
       <Button @click="router.push('/documents')">返回列表</Button>
     </div>
 
     <Spin :spinning="loading">
-      <div class="create-grid">
-        <div class="df-card">
-          <h3 class="df-card-title">第一步：选择单据类型</h3>
-          <div class="type-grid">
-            <button
-              v-for="t in docTypes"
-              :key="t.id"
-              type="button"
-              class="type-card"
-              :class="{ active: form.doc_type_id === t.id }"
-              @click="form.doc_type_id = t.id"
-            >
-              <div class="type-name">{{ t.name }}</div>
-              <div class="type-code">{{ t.code }}</div>
-              <div class="type-rule">单号示例：{{ t.number_rule.prefix || '' }}<span v-if="t.number_rule.date_format">{{ t.number_rule.date_format }}</span>-{{ '0'.repeat(t.number_rule.width).slice(0, -1) }}1</div>
-            </button>
+      <div class="df-card create-card">
+        <div v-if="error" class="form-error">{{ error }}</div>
+        <div class="df-form-grid">
+          <div class="df-field">
+            <label class="required">单据类型</label>
+            <Select
+              v-model:value="form.doc_type_id"
+              placeholder="选择单据类型"
+              :options="docTypes.map((t) => ({ value: t.id, label: t.name }))"
+            />
           </div>
-          <div v-if="docTypes.length === 0 && !loading" class="df-empty">暂无启用的单据类型，请联系管理员在「单据类型」中启用。</div>
+          <div class="df-field">
+            <label class="required">客户</label>
+            <Select
+              v-model:value="form.customer_id"
+              placeholder="搜索并选择客户"
+              show-search
+              option-filter-prop="label"
+              :options="customers.map((c) => ({ value: c.id, label: `${c.code} ${c.name}` }))"
+            />
+          </div>
+          <div class="df-field">
+            <label>单据日期</label>
+            <Input v-model:value="form.doc_date" type="date" />
+          </div>
         </div>
 
-        <div class="df-card">
-          <h3 class="df-card-title">第二步：选择客户与日期</h3>
-          <div v-if="error" class="form-error">{{ error }}</div>
-          <div class="df-form-grid two">
-            <div class="df-field">
-              <label class="required">单据类型</label>
-              <Select v-model:value="form.doc_type_id" placeholder="选择单据类型" :options="docTypes.map((t) => ({ value: t.id, label: t.name }))" />
-            </div>
-            <div class="df-field">
-              <label class="required">客户</label>
-              <Select
-                v-model:value="form.customer_id"
-                placeholder="搜索并选择客户"
-                show-search
-                option-filter-prop="label"
-                :options="customers.map((c) => ({ value: c.id, label: `${c.code} ${c.name}` }))"
-              />
-            </div>
-            <div class="df-field">
-              <label>单据日期</label>
-              <Input v-model:value="form.doc_date" type="date" />
-            </div>
+        <Alert v-if="!form.doc_type_id || !form.customer_id" type="info" show-icon style="margin-top: 14px" message="请先选择单据类型和客户，以预览将套用的默认模板与默认条款。" />
+        <div v-else-if="defaults" class="defaults-box">
+          <div class="default-line">
+            <span class="df-muted">默认打印模板</span>
+            <span class="df-tag-soft">{{ resolvedTemplateName || '暂无可用的已发布模板' }}</span>
           </div>
+          <div class="default-line">
+            <span class="df-muted">默认条款（{{ defaults.clauses.length }} 条）</span>
+          </div>
+          <div v-if="defaults.clauses.length === 0" class="df-hint">该客户在所选单据类型下暂无默认条款，创建后可在单据内手动添加。</div>
+          <div v-for="(c, i) in defaults.clauses" :key="i" class="default-clause">
+            <span class="clause-no">{{ i + 1 }}</span>
+            <span class="clause-name">{{ clauseTitle(c) }}</span>
+            <span class="clause-text">{{ c.content }}</span>
+          </div>
+        </div>
 
-          <Alert v-if="!form.doc_type_id || !form.customer_id" type="info" show-icon style="margin-top: 14px" message="请先选择单据类型和客户，以预览将套用的默认模板与默认条款。" />
-          <div v-else-if="defaults" class="defaults-box">
-            <div class="default-line">
-              <span class="df-muted">默认打印模板</span>
-              <span class="df-tag-soft">{{ resolvedTemplateName || '暂无可用的已发布模板' }}</span>
-            </div>
-            <div class="default-line">
-              <span class="df-muted">默认条款（{{ defaults.clauses.length }} 条）</span>
-            </div>
-            <div v-if="defaults.clauses.length === 0" class="df-hint">该客户在所选单据类型下暂无默认条款，创建后可在单据内手动添加。</div>
-            <div v-for="(c, i) in defaults.clauses" :key="i" class="default-clause">
-              <span class="clause-no">{{ i + 1 }}</span>
-              <span class="clause-name">{{ clauseTitle(c) }}</span>
-              <span class="clause-text">{{ c.content }}</span>
-            </div>
-          </div>
-
-          <div class="create-actions">
-            <Button type="primary" size="large" :loading="creating" @click="createDraft">创建草稿并开始编辑</Button>
-            <span class="df-hint">创建后自动进入编辑页，可继续填写明细与条款。</span>
-          </div>
+        <div class="create-actions">
+          <Button type="primary" size="large" :loading="creating" @click="createDraft">创建草稿并开始编辑</Button>
+          <span class="df-hint">创建后自动进入编辑页，按该单据类型选择的填写信息继续填写明细、员工与条款。</span>
         </div>
       </div>
     </Spin>
@@ -208,49 +190,8 @@ async function createDraft(): Promise<void> {
 </template>
 
 <style scoped>
-.create-grid {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr);
-  gap: 14px;
-  align-items: start;
-}
-.type-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
-  gap: 10px;
-}
-.type-card {
-  border: 1px solid #e2e8f0;
-  background: #fbfcfe;
-  border-radius: 10px;
-  padding: 14px;
-  text-align: left;
-  cursor: pointer;
-  transition: all 0.15s;
-}
-.type-card:hover {
-  border-color: #9cc4ff;
-  background: #f4f9ff;
-}
-.type-card.active {
-  border-color: var(--df-primary);
-  background: #edf5ff;
-  box-shadow: 0 0 0 3px rgba(22, 119, 255, 0.12);
-}
-.type-name {
-  font-size: 15px;
-  font-weight: 700;
-  color: #1c2430;
-}
-.type-code {
-  font-size: 11.5px;
-  color: #98a2b3;
-  margin-top: 2px;
-}
-.type-rule {
-  font-size: 12px;
-  color: #667085;
-  margin-top: 8px;
+.create-card {
+  max-width: 920px;
 }
 .form-error {
   background: #fdecec;
@@ -309,10 +250,5 @@ async function createDraft(): Promise<void> {
   align-items: center;
   gap: 12px;
   margin-top: 18px;
-}
-@media (max-width: 1100px) {
-  .create-grid {
-    grid-template-columns: 1fr;
-  }
 }
 </style>

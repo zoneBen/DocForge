@@ -27,6 +27,10 @@ var variableRegistry = map[string]variableDef{
 	"company.signature":    {"company", "电子签名"},
 	"company.assets":       {"company", "公司资产列表"},
 
+	"employee.name":  {"employee", "经手员工姓名"},
+	"employee.role":  {"employee", "经手员工角色"},
+	"employee.phone": {"employee", "经手员工电话"},
+
 	"partner.code":         {"partner", "客户编码"},
 	"partner.name":         {"partner", "客户名称"},
 	"partner.short_name":   {"partner", "客户简称"},
@@ -37,6 +41,7 @@ var variableRegistry = map[string]variableDef{
 	"partner.tax_no":       {"partner", "客户税号"},
 	"partner.bank_name":    {"partner", "客户开户行"},
 	"partner.bank_account": {"partner", "客户银行账号"},
+	"partner.contact_role": {"partner", "对方联系人角色"},
 
 	"document.doc_no":          {"document", "单据编号"},
 	"document.title":           {"document", "单据标题"},
@@ -225,9 +230,21 @@ func validVariablePath(path string, vctx *ValidationContext) error {
 		if len(parts) == 3 && parts[1] == "assets" && (parts[2] == "code" || parts[2] == "name") {
 			return nil
 		}
+	case "employee":
+		if len(parts) == 2 {
+			if _, ok := variableRegistry["employee."+parts[1]]; ok {
+				if !vctx.EmployeeAllowed() {
+					return fmt.Errorf("该单据类型未启用员工信息，不能使用 {{%s}}", path)
+				}
+				return nil
+			}
+		}
 	case "document":
 		if len(parts) == 2 {
 			if _, ok := variableRegistry["document."+parts[1]]; ok {
+				if parts[1] == "remark" && !vctx.RemarkAllowed() {
+					return fmt.Errorf("该单据类型未启用单据备注，不能使用 {{%s}}", path)
+				}
 				return nil
 			}
 		}
@@ -239,16 +256,35 @@ func validVariablePath(path string, vctx *ValidationContext) error {
 			}
 			return nil
 		}
-		if len(parts) == 3 && (parts[1] == "lines" || parts[1] == "clauses") {
-			fields := tableSourceFields["document."+parts[1]]
-			if _, ok := fields[parts[2]]; ok {
-				return nil
+		if len(parts) == 3 && parts[1] == "lines" {
+			fields := tableSourceFields["document.lines"]
+			if _, ok := fields[parts[2]]; !ok {
+				return fmt.Errorf("明细字段 %q 不存在", parts[2])
 			}
-			return fmt.Errorf("明细字段 %q 不存在", parts[2])
+			if !vctx.LinesAllowed() {
+				return fmt.Errorf("该单据类型未启用商品明细，不能使用 {{%s}}", path)
+			}
+			if !vctx.LineFieldAllowed(parts[2]) {
+				return fmt.Errorf("该单据类型未选择明细列 %q", parts[2])
+			}
+			return nil
+		}
+		if len(parts) == 3 && parts[1] == "clauses" {
+			fields := tableSourceFields["document.clauses"]
+			if _, ok := fields[parts[2]]; !ok {
+				return fmt.Errorf("条款字段 %q 不存在", parts[2])
+			}
+			if !vctx.ClausesAllowed() {
+				return fmt.Errorf("该单据类型未启用条款，不能使用 {{%s}}", path)
+			}
+			return nil
 		}
 	case "partner":
 		if len(parts) == 2 {
 			if _, ok := variableRegistry["partner."+parts[1]]; ok {
+				if !vctx.PartnerFieldAllowed(parts[1]) {
+					return fmt.Errorf("该单据类型未选择客户信息字段 %q", parts[1])
+				}
 				return nil
 			}
 		}
@@ -342,6 +378,12 @@ func validateLoopSource(src string, vctx *ValidationContext, localNames map[stri
 	if src != "document.lines" && src != "document.clauses" && !localNames[src] {
 		return fmt.Errorf("loop 的 source 仅支持 document.lines 或 document.clauses")
 	}
+	if src == "document.lines" && !vctx.LinesAllowed() {
+		return fmt.Errorf("该单据类型未启用商品明细")
+	}
+	if src == "document.clauses" && !vctx.ClausesAllowed() {
+		return fmt.Errorf("该单据类型未启用条款")
+	}
 	return nil
 }
 
@@ -361,6 +403,8 @@ var variableSamples = map[string]string{
 	"document.total_amount": "1234.50", "document.total_amount_cn": "壹仟贰佰叁拾肆元伍角",
 	"page.current": "1", "page.total": "1", "user.display_name": "系统管理员", "system.today": "2027-01-01",
 	"system.app_name": "DocForge 单据坊",
+	"employee.name":   "李销售", "employee.role": "销售", "employee.phone": "13900002222",
+	"partner.contact_role": "采购",
 }
 
 // BuildVariableList returns variables grouped for the designer variable picker.
@@ -370,19 +414,35 @@ func BuildVariableList(vctx *ValidationContext) []variableInfo {
 		if path == "company.assets" || path == "document.lines" || path == "document.clauses" || path == "document.custom" {
 			continue
 		}
+		if strings.HasPrefix(path, "employee.") && !vctx.EmployeeAllowed() {
+			continue
+		}
+		if path == "document.remark" && !vctx.RemarkAllowed() {
+			continue
+		}
+		if strings.HasPrefix(path, "partner.") && !vctx.PartnerFieldAllowed(strings.TrimPrefix(path, "partner.")) {
+			continue
+		}
 		out = append(out, variableInfo{Path: path, Label: def.Label, Group: def.Group, Sample: variableSamples[path]})
 	}
-	for field, label := range documentLineFieldLabels {
-		out = append(out, variableInfo{
-			Path: "document.lines." + field, Label: "明细." + label, Group: "document.lines",
-			Sample: "{{v}}", Dynamic: true,
-		})
+	if vctx.LinesAllowed() {
+		for field, label := range documentLineFieldLabels {
+			if !vctx.LineFieldAllowed(field) {
+				continue
+			}
+			out = append(out, variableInfo{
+				Path: "document.lines." + field, Label: "明细." + label, Group: "document.lines",
+				Sample: "{{v}}", Dynamic: true,
+			})
+		}
 	}
-	for field, label := range documentClauseFieldLabels {
-		out = append(out, variableInfo{
-			Path: "document.clauses." + field, Label: "条款." + label, Group: "document.clauses",
-			Dynamic: true,
-		})
+	if vctx.ClausesAllowed() {
+		for field, label := range documentClauseFieldLabels {
+			out = append(out, variableInfo{
+				Path: "document.clauses." + field, Label: "条款." + label, Group: "document.clauses",
+				Dynamic: true,
+			})
+		}
 	}
 	if vctx != nil {
 		for key, label := range vctx.CustomKeys {

@@ -213,6 +213,13 @@ func (s *Service) CreateDocType(ctx context.Context, in DocTypeInput) (*DocTypeD
 	if err != nil {
 		return nil, err
 	}
+	schema := DefaultInfoSchema()
+	if in.Schema != nil {
+		schema, err = normalizeInfoSchema(*in.Schema)
+		if err != nil {
+			return nil, err
+		}
+	}
 	if exists, err := s.store.DocTypeCodeExists(ctx, code, 0); err != nil {
 		return nil, apperr.Internal("校验单据类型编码失败").WithCause(err)
 	} else if exists {
@@ -228,7 +235,7 @@ func (s *Service) CreateDocType(ctx context.Context, in DocTypeInput) (*DocTypeD
 	}
 	id, err := s.store.InsertDocType(ctx, DocTypeRow{
 		Code: code, Name: name, Builtin: false, Enabled: enabled,
-		NumberRule: rule, CustomFields: defs, SortNo: sortNo,
+		NumberRule: rule, CustomFields: defs, Schema: schema, SortNo: sortNo,
 	})
 	if err != nil {
 		if errors.Is(err, ErrDuplicate) {
@@ -283,6 +290,13 @@ func (s *Service) UpdateDocType(ctx context.Context, id int64, in DocTypeInput) 
 			return nil, err
 		}
 		row.CustomFields = defs
+	}
+	if in.Schema != nil {
+		schema, err := normalizeInfoSchema(*in.Schema)
+		if err != nil {
+			return nil, err
+		}
+		row.Schema = schema
 	}
 	if in.SortNo != nil {
 		row.SortNo = *in.SortNo
@@ -387,6 +401,9 @@ func (s *Service) CustomerDefaults(ctx context.Context, docTypeID, customerID in
 			}
 			out.Clauses = append(out.Clauses, item)
 		}
+	}
+	if emps, err := s.customers.ListCustomerEmployees(ctx, customerID); err == nil {
+		out.CustomerEmployees = emps
 	}
 	return out, nil
 }
@@ -647,6 +664,10 @@ func toDocumentDTO(d *DocumentRow, lines []LineRow, clauses []ClauseRow, include
 		CustomerTaxNo:       d.CustomerTaxNo,
 		CustomerBankName:    d.CustomerBankName,
 		CustomerBankAccount: d.CustomerBankAccount,
+		CustomerContactRole: d.CustomerContactRole,
+		EmployeeName:        d.EmployeeName,
+		EmployeeRole:        d.EmployeeRole,
+		EmployeePhone:       d.EmployeePhone,
 		TotalQty:            d.TotalQty.String(),
 		TotalAmount:         d.TotalAmount.String(),
 		TotalAmountCn:       rmb.AmountCN(d.TotalAmount.Plain()),
@@ -666,6 +687,12 @@ func toDocumentDTO(d *DocumentRow, lines []LineRow, clauses []ClauseRow, include
 	}
 	if d.TemplateID > 0 {
 		dto.TemplateID = itoa(d.TemplateID)
+	}
+	if d.EmployeeID > 0 {
+		dto.EmployeeID = itoa(d.EmployeeID)
+	}
+	if d.CustomerEmployeeID > 0 {
+		dto.CustomerEmployeeID = itoa(d.CustomerEmployeeID)
 	}
 	dto.TemplateVersion = d.TemplateVersion
 	if d.ConfirmedAt != nil {
@@ -703,4 +730,175 @@ func parseIDStrict(raw string) (int64, error) {
 		return 0, fmt.Errorf("invalid id %q", raw)
 	}
 	return id, nil
+}
+
+// applyCustomerEmployee copies the selected customer employee/contact onto the
+// document snapshot (contact, phone, email and role).
+func applyCustomerEmployee(doc *DocumentRow, e *customerEmployeeLite) {
+	doc.CustomerEmployeeID = e.ID
+	doc.CustomerContact = e.Name
+	if strings.TrimSpace(e.Phone) != "" {
+		doc.CustomerPhone = e.Phone
+	}
+	if strings.TrimSpace(e.Email) != "" {
+		doc.CustomerEmail = e.Email
+	}
+	doc.CustomerContactRole = e.Role
+}
+
+// resolveCustomerEmployeeForCreate picks the explicit customer employee when
+// given, otherwise falls back to the customer's primary/first enabled contact.
+func (s *Service) resolveCustomerEmployeeForCreate(ctx context.Context, doc *DocumentRow, raw string) error {
+	raw = strings.TrimSpace(raw)
+	if raw != "" {
+		ceid, err := parseID(raw)
+		if err != nil {
+			return apperr.ValidationField("customer_employee_id", "客户联系人 ID 无效")
+		}
+		emp, err := s.store.GetCustomerEmployeeLite(ctx, ceid)
+		if err != nil {
+			if errors.Is(err, ErrNotFound) {
+				return apperr.ValidationField("customer_employee_id", "客户联系人不存在")
+			}
+			return apperr.Internal("查询客户联系人失败").WithCause(err)
+		}
+		if emp.CustomerID != doc.CustomerID {
+			return apperr.ValidationField("customer_employee_id", "客户联系人不属于所选客户")
+		}
+		if !emp.Enabled {
+			return apperr.ValidationField("customer_employee_id", "客户联系人已停用")
+		}
+		applyCustomerEmployee(doc, emp)
+		return nil
+	}
+	list, err := s.store.ListCustomerEmployeesLite(ctx, doc.CustomerID)
+	if err != nil {
+		return nil // non-fatal: snapshot keeps the customer master contact
+	}
+	for i := range list {
+		if list[i].Enabled {
+			applyCustomerEmployee(doc, &list[i])
+			break
+		}
+	}
+	return nil
+}
+
+// resolveCustomerEmployeeForUpdate applies the customer employee selection on
+// save. A nil/omitted selection keeps the current employee for the same
+// customer (or picks the new customer's primary after switching customer).
+func (s *Service) resolveCustomerEmployeeForUpdate(ctx context.Context, doc *DocumentRow, existing *DocumentRow, customerChanged bool, selection *string) error {
+	if selection != nil {
+		raw := strings.TrimSpace(*selection)
+		if raw == "" {
+			doc.CustomerEmployeeID = 0
+			doc.CustomerContactRole = ""
+			return nil // snapshot already refreshed from customer master
+		}
+		ceid, err := parseID(raw)
+		if err != nil {
+			return apperr.ValidationField("customer_employee_id", "客户联系人 ID 无效")
+		}
+		emp, err := s.store.GetCustomerEmployeeLite(ctx, ceid)
+		if err != nil {
+			if errors.Is(err, ErrNotFound) {
+				return apperr.ValidationField("customer_employee_id", "客户联系人不存在")
+			}
+			return apperr.Internal("查询客户联系人失败").WithCause(err)
+		}
+		if emp.CustomerID != doc.CustomerID {
+			return apperr.ValidationField("customer_employee_id", "客户联系人不属于所选客户")
+		}
+		if !emp.Enabled && ceid != existing.CustomerEmployeeID {
+			return apperr.ValidationField("customer_employee_id", "客户联系人已停用")
+		}
+		applyCustomerEmployee(doc, emp)
+		return nil
+	}
+	if customerChanged {
+		list, err := s.store.ListCustomerEmployeesLite(ctx, doc.CustomerID)
+		if err == nil {
+			for i := range list {
+				if list[i].Enabled {
+					applyCustomerEmployee(doc, &list[i])
+					break
+				}
+			}
+		}
+		return nil
+	}
+	if existing.CustomerEmployeeID > 0 {
+		if emp, err := s.store.GetCustomerEmployeeLite(ctx, existing.CustomerEmployeeID); err == nil && emp.CustomerID == doc.CustomerID {
+			applyCustomerEmployee(doc, emp)
+		} else {
+			doc.CustomerEmployeeID = 0
+			doc.CustomerContactRole = ""
+		}
+	}
+	return nil
+}
+
+// resolveEmployeeForUpdate keeps or replaces our-side employee snapshot.
+func (s *Service) resolveEmployeeForUpdate(ctx context.Context, doc *DocumentRow, existing *DocumentRow, selection *string) error {
+	if selection == nil {
+		doc.EmployeeID = existing.EmployeeID
+		doc.EmployeeName = existing.EmployeeName
+		doc.EmployeeRole = existing.EmployeeRole
+		doc.EmployeePhone = existing.EmployeePhone
+		return nil
+	}
+	raw := strings.TrimSpace(*selection)
+	if raw == "" {
+		doc.EmployeeID = 0
+		doc.EmployeeName = ""
+		doc.EmployeeRole = ""
+		doc.EmployeePhone = ""
+		return nil
+	}
+	eid, err := parseID(raw)
+	if err != nil {
+		return apperr.ValidationField("employee_id", "员工 ID 无效")
+	}
+	emp, err := s.store.GetEmployeeLite(ctx, eid)
+	if err != nil {
+		if errors.Is(err, ErrNotFound) {
+			return apperr.ValidationField("employee_id", "员工不存在")
+		}
+		return apperr.Internal("查询员工失败").WithCause(err)
+	}
+	if !emp.Enabled && eid != existing.EmployeeID {
+		return apperr.ValidationField("employee_id", "员工已停用")
+	}
+	doc.EmployeeID = emp.ID
+	doc.EmployeeName = emp.Name
+	doc.EmployeeRole = emp.Role
+	doc.EmployeePhone = emp.Phone
+	return nil
+}
+
+// resolveEmployeeForCreate sets our-side employee snapshot for a new document.
+func (s *Service) resolveEmployeeForCreate(ctx context.Context, doc *DocumentRow, raw string) error {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil
+	}
+	eid, err := parseID(raw)
+	if err != nil {
+		return apperr.ValidationField("employee_id", "员工 ID 无效")
+	}
+	emp, err := s.store.GetEmployeeLite(ctx, eid)
+	if err != nil {
+		if errors.Is(err, ErrNotFound) {
+			return apperr.ValidationField("employee_id", "员工不存在")
+		}
+		return apperr.Internal("查询员工失败").WithCause(err)
+	}
+	if !emp.Enabled {
+		return apperr.ValidationField("employee_id", "员工已停用")
+	}
+	doc.EmployeeID = emp.ID
+	doc.EmployeeName = emp.Name
+	doc.EmployeeRole = emp.Role
+	doc.EmployeePhone = emp.Phone
+	return nil
 }

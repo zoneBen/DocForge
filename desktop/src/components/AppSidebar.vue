@@ -38,6 +38,7 @@ const sections: NavSection[] = [
     items: [
       { label: '客户管理', path: '/customers', icon: 'customers', permission: 'masterdata.customer.view', match: '/customers' },
       { label: '商品管理', path: '/products', icon: 'products', permission: 'masterdata.product.view' },
+      { label: '员工管理', path: '/employees', icon: 'users', permission: 'masterdata.employee.view' },
       { label: '价格备注记忆', path: '/price-memory', icon: 'memory', permission: 'price_memo.view' },
     ],
   },

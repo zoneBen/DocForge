@@ -202,7 +202,7 @@ func actorDisplayName(ctx context.Context) string {
 }
 
 func (s *Service) validationContext(ctx context.Context, docTypeID int64) (*ValidationContext, error) {
-	_, _, _, fields, err := s.store.GetDocTypeLite(ctx, docTypeID)
+	_, _, _, fields, schema, err := s.store.GetDocTypeLite(ctx, docTypeID)
 	if err != nil {
 		if errors.Is(err, ErrNotFound) {
 			return nil, apperr.ValidationField("doc_type_id", "单据类型不存在")
@@ -213,7 +213,8 @@ func (s *Service) validationContext(ctx context.Context, docTypeID int64) (*Vali
 	for _, f := range fields {
 		keys[f.Key] = f.Label
 	}
-	return &ValidationContext{CustomKeys: keys}, nil
+	info := schema
+	return &ValidationContext{CustomKeys: keys, Info: &info}, nil
 }
 
 func (s *Service) validateModelForDocType(ctx context.Context, docTypeID int64, model *TemplateModel) error {
@@ -906,7 +907,7 @@ func (s *Service) Preview(ctx context.Context, templateID int64, sample string, 
 	} else if strings.EqualFold(strings.TrimSpace(sample), "DOCUMENT") {
 		return nil, "", apperr.ValidationField("document_id", "选择单据预览时必须提供 document_id")
 	} else {
-		_, _, _, fields, err := s.store.GetDocTypeLite(ctx, tpl.DocTypeID)
+		_, _, _, fields, _, err := s.store.GetDocTypeLite(ctx, tpl.DocTypeID)
 		if err != nil {
 			return nil, "", apperr.Internal("查询单据类型失败").WithCause(err)
 		}

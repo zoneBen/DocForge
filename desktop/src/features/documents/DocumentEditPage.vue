@@ -1,33 +1,36 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
-import {
-  Alert,
-  Button,
-  Input,
-  Modal,
-  Select,
-  Spin,
-  Tag,
-  message,
-} from 'ant-design-vue';
+import { Alert, Button, Input, Modal, Select, Spin, Tag, message } from 'ant-design-vue';
 import {
   clausesApi,
+  customerEmployeesApi,
   customersApi,
   docTypesApi,
   documentsApi,
+  employeesApi,
   priceMemoryApi,
   productsApi,
   templatesApi,
 } from '@/api';
-import type { ClauseDTO, CustomerDTO, DocTypeDTO, DocumentDTO, ProductDTO, TemplateDTO } from '@/api/types';
+import type {
+  ClauseDTO,
+  CustomerDefaults,
+  CustomerDTO,
+  CustomerEmployeeDTO,
+  DocTypeDTO,
+  DocumentDTO,
+  EmployeeDTO,
+  InfoSchema,
+  ProductDTO,
+  TemplateDTO,
+} from '@/api/types';
 import { ApiError } from '@/api/client';
 import { useSessionStore } from '@/stores/session';
 import { describeError } from '@/utils/errors';
 import { formatMoney, formatQty, statusColor, statusLabel } from '@/utils/format';
-import { renderDocumentPdf } from '@/utils/pdf';
 import { amountCN } from '@/utils/rmb';
-import PdfPreview from '@/components/PdfPreview.vue';
+import PrintPreviewModal from '@/components/PrintPreviewModal.vue';
 
 type LineSource = 'AUTO' | 'MANUAL' | 'EMPTY';
 
@@ -51,6 +54,28 @@ interface EditClause {
   content: string;
 }
 
+const DEFAULT_SCHEMA: InfoSchema = {
+  customer_fields: ['name', 'short_name', 'code', 'contact', 'phone', 'email', 'address', 'tax_no', 'bank_name', 'bank_account'],
+  employee: true,
+  customer_employee: true,
+  items: true,
+  item_columns: ['line_no', 'product_code', 'product_name', 'spec', 'unit_name', 'quantity', 'unit_price', 'amount', 'remark'],
+  clauses: true,
+  remark: true,
+};
+
+const PARTNER_TEXT_FIELDS: { key: string; label: string }[] = [
+  { key: 'short_name', label: '客户简称' },
+  { key: 'code', label: '客户编码' },
+  { key: 'contact', label: '联系人' },
+  { key: 'phone', label: '联系电话' },
+  { key: 'email', label: '邮箱' },
+  { key: 'address', label: '客户地址' },
+  { key: 'tax_no', label: '税号' },
+  { key: 'bank_name', label: '开户行' },
+  { key: 'bank_account', label: '银行账号' },
+];
+
 const route = useRoute();
 const router = useRouter();
 const session = useSessionStore();
@@ -67,6 +92,8 @@ const templates = ref<TemplateDTO[]>([]);
 const customers = ref<CustomerDTO[]>([]);
 const products = ref<ProductDTO[]>([]);
 const libraryClauses = ref<ClauseDTO[]>([]);
+const employees = ref<EmployeeDTO[]>([]);
+const customerEmployees = ref<CustomerEmployeeDTO[]>([]);
 
 const lines = ref<EditLine[]>([]);
 const clauses = ref<EditClause[]>([]);
@@ -75,6 +102,8 @@ const header = reactive({
   doc_date: '',
   customer_id: '',
   template_id: '',
+  employee_id: '',
+  customer_employee_id: '',
   remark: '',
   custom_fields: {} as Record<string, string>,
 });
@@ -85,17 +114,64 @@ const customerNotice = ref('');
 const pickerOpen = ref(false);
 const pickedIds = ref<string[]>([]);
 
-const previewBytes = ref<Uint8Array | null>(null);
+const previewOpen = ref(false);
+const previewPdfBase64 = ref('');
+const previewFileName = ref('');
 const previewLoading = ref(false);
-const previewStale = ref(false);
 const previewInfo = ref('');
 
 const clauseContentPlaceholder = '条款正文（支持换行与 {{doc.no}} / {{doc.date}} 等占位符）';
 let lineKeySeq = 1;
 let clauseKeySeq = 1;
 
+const schema = computed<InfoSchema>(() => docType.value?.schema || DEFAULT_SCHEMA);
+const showEmployee = computed(() => schema.value.employee);
+const showCustomerEmployee = computed(() => schema.value.customer_employee);
+const showItems = computed(() => schema.value.items);
+const showClauses = computed(() => schema.value.clauses);
+const showRemark = computed(() => schema.value.remark);
+const colSpec = computed(() => showItems.value && schema.value.item_columns.includes('spec'));
+const colUnit = computed(() => showItems.value && schema.value.item_columns.includes('unit_name'));
+const colAmount = computed(() => showItems.value && schema.value.item_columns.includes('amount'));
+const colRemark = computed(() => showItems.value && schema.value.item_columns.includes('remark'));
+
 const customer = computed(() => customers.value.find((c) => c.id === header.customer_id) || null);
 const customFields = computed(() => docType.value?.custom_fields || []);
+
+const visibleCustomerFields = computed(() =>
+  PARTNER_TEXT_FIELDS.filter((f) => schema.value.customer_fields.includes(f.key)),
+);
+
+const selectedCustomerEmployee = computed(
+  () => customerEmployees.value.find((e) => e.id === header.customer_employee_id) || null,
+);
+
+const customerInfoValues = computed<Record<string, string>>(() => {
+  const c = customer.value;
+  const d = doc.value;
+  const sel = selectedCustomerEmployee.value;
+  return {
+    short_name: c?.short_name || d?.customer_short_name || '',
+    code: c?.code || d?.customer_code || '',
+    contact: sel?.name || c?.contact || d?.customer_contact || '',
+    phone: sel?.phone || c?.phone || d?.customer_phone || '',
+    email: sel?.email || c?.email || d?.customer_email || '',
+    address: c?.address || d?.customer_address || '',
+    tax_no: c?.tax_no || d?.customer_tax_no || '',
+    bank_name: c?.bank_name || d?.customer_bank_name || '',
+    bank_account: c?.bank_account || d?.customer_bank_account || '',
+  };
+});
+
+const employeeOptions = computed(() => {
+  const list = employees.value.filter((e) => e.enabled || e.id === header.employee_id);
+  return list.map((e) => ({ value: e.id, label: `${e.name}（${e.role || '员工'}）` }));
+});
+
+const customerEmployeeOptions = computed(() => {
+  const list = customerEmployees.value.filter((e) => e.enabled || e.id === header.customer_employee_id);
+  return list.map((e) => ({ value: e.id, label: `${e.name}（${e.role || '联系人'}）${e.is_primary ? ' · 默认' : ''}` }));
+});
 
 const totalQty = computed(() =>
   lines.value.reduce((sum, l) => {
@@ -113,8 +189,20 @@ const totalAmount = computed(() =>
 );
 const totalAmountCn = computed(() => amountCN(totalAmount.value));
 
+const tfootSpans = computed(() => {
+  const label = 3 + (colSpec.value ? 1 : 0) + (colUnit.value ? 1 : 0);
+  const amount = 2 + (colAmount.value ? 1 : 0);
+  const rest = (colRemark.value ? 1 : 0) + 1 + (canEdit.value ? 1 : 0);
+  return { label, amount, rest };
+});
+
 const editable = computed(() => doc.value?.status === 'DRAFT');
 const canEdit = computed(() => session.can('document.edit') && editable.value);
+
+const previewDefaultPaper = computed(() => {
+  const tpl = templates.value.find((t) => t.id === header.template_id);
+  return tpl?.model?.page?.paper_name || '';
+});
 
 function toEditLine(l: {
   product_id?: string;
@@ -150,13 +238,24 @@ function blankLine(): EditLine {
 }
 
 function ensureTrailingBlank(): void {
+  if (scheduleItemsHidden()) return;
   if (lines.value.length === 0) {
     lines.value = [blankLine()];
   }
 }
 
+function scheduleItemsHidden(): boolean {
+  return !showItems.value;
+}
+
 function toEditClause(c: { clause_id?: string; title: string; content: string }): EditClause {
   return { key: clauseKeySeq++, clauseId: c.clause_id || '', title: c.title || '', content: c.content || '' };
+}
+
+function pickPrimaryCustomerEmployee(): void {
+  const enabled = customerEmployees.value.filter((e) => e.enabled);
+  const primary = enabled.find((e) => e.is_primary) || enabled[0];
+  header.customer_employee_id = primary?.id || '';
 }
 
 async function loadAll(): Promise<void> {
@@ -169,27 +268,34 @@ async function loadAll(): Promise<void> {
       await router.replace(`/documents/${d.id}`);
       return;
     }
-    const [dt, tpls, custs, prods, lib] = await Promise.all([
+    const [dt, tpls, custs, prods, lib, emps, custEmps] = await Promise.all([
       docTypesApi.get(d.doc_type_id),
       templatesApi.list(d.doc_type_id, 'ACTIVE'),
       customersApi.list({ page: 1, page_size: 50, enabled: 'true' }),
       productsApi.list({ page: 1, page_size: 100, enabled: 'true' }),
       clausesApi.list({ page_size: 200, enabled: 'true' }),
+      employeesApi.list({ page: 1, page_size: 200 }),
+      customerEmployeesApi.list(d.customer_id),
     ]);
     docType.value = dt;
     templates.value = tpls;
     customers.value = custs.items;
     products.value = prods.items;
     libraryClauses.value = lib.items;
+    employees.value = emps.items;
+    customerEmployees.value = custEmps;
     header.title = d.title;
     header.doc_date = d.doc_date;
     header.customer_id = d.customer_id;
     header.template_id = d.template_id;
+    header.employee_id = d.employee_id || '';
+    header.customer_employee_id = d.customer_employee_id || '';
     header.remark = d.remark;
     header.custom_fields = { ...(d.custom_fields || {}) };
     lines.value = (d.lines || []).map(toEditLine);
     ensureTrailingBlank();
     clauses.value = (d.clauses || []).map(toEditClause);
+    if (!header.customer_employee_id) pickPrimaryCustomerEmployee();
   } catch (e) {
     loadError.value = describeError(e);
   } finally {
@@ -218,10 +324,6 @@ const lineProductOptions = computed(() => {
   return [...base, ...extras];
 });
 
-function refreshPreviewStale(): void {
-  if (previewBytes.value) previewStale.value = true;
-}
-
 // ---- product / memory logic ----
 
 async function resolveMemoryInto(line: EditLine): Promise<void> {
@@ -247,7 +349,6 @@ async function onProductChange(line: EditLine, value: unknown): Promise<void> {
   if (!id) {
     const qty = line.quantity;
     Object.assign(line, { productId: '', productCode: '', productName: '', spec: '', unitName: '', unitPrice: '', remark: '', source: 'EMPTY', quantity: qty });
-    refreshPreviewStale();
     return;
   }
   let p = products.value.find((x) => x.id === id);
@@ -274,7 +375,6 @@ async function onProductChange(line: EditLine, value: unknown): Promise<void> {
   if (header.customer_id) {
     await resolveMemoryInto(line);
   }
-  refreshPreviewStale();
   const idx = lines.value.findIndex((l) => l.key === line.key);
   if (idx === lines.value.length - 1) {
     lines.value = [...lines.value, blankLine()];
@@ -283,12 +383,10 @@ async function onProductChange(line: EditLine, value: unknown): Promise<void> {
 
 function onManualPrice(line: EditLine): void {
   line.source = 'MANUAL';
-  refreshPreviewStale();
 }
 
 function onManualRemark(line: EditLine): void {
   line.source = 'MANUAL';
-  refreshPreviewStale();
 }
 
 function addLine(): void {
@@ -298,7 +396,6 @@ function addLine(): void {
 function removeLine(index: number): void {
   lines.value = lines.value.filter((_, i) => i !== index);
   ensureTrailingBlank();
-  refreshPreviewStale();
 }
 
 function moveLine(index: number, delta: number): void {
@@ -309,7 +406,6 @@ function moveLine(index: number, delta: number): void {
   next[index] = next[target];
   next[target] = tmp;
   lines.value = next;
-  refreshPreviewStale();
 }
 
 function duplicateLine(index: number): void {
@@ -319,7 +415,6 @@ function duplicateLine(index: number): void {
   const next = [...lines.value];
   next.splice(index + 1, 0, copy);
   lines.value = next;
-  refreshPreviewStale();
 }
 
 function lineAmount(l: EditLine): string {
@@ -340,16 +435,40 @@ function sourceLabel(src: LineSource): string {
   }
 }
 
+// ---- people ----
+
+function onEmployeeChange(value: unknown): void {
+  header.employee_id = value === undefined || value === null ? '' : String(value);
+}
+
+function onCustomerEmployeeChange(value: unknown): void {
+  header.customer_employee_id = value === undefined || value === null ? '' : String(value);
+}
+
 // ---- customer change ----
+
+async function fetchCustomerDefaults(): Promise<CustomerDefaults | null> {
+  if (!docType.value || !header.customer_id) return null;
+  try {
+    const d = await docTypesApi.customerDefaults(docType.value.id, header.customer_id);
+    customerEmployees.value = d.customer_employees || [];
+    return d;
+  } catch (e) {
+    message.warning(describeError(e));
+    return null;
+  }
+}
 
 async function applyCustomerDefaults(): Promise<void> {
   if (!docType.value || !header.customer_id) return;
-  const d = await docTypesApi.customerDefaults(docType.value.id, header.customer_id);
+  const d = await fetchCustomerDefaults();
+  if (!d) return;
   header.template_id = d.template_id;
   clauses.value = d.clauses.map(toEditClause);
   templateTouched.value = false;
   clausesTouched.value = false;
   customerNotice.value = '';
+  pickPrimaryCustomerEmployee();
 }
 
 async function onCustomerChange(value: unknown): Promise<void> {
@@ -365,14 +484,19 @@ async function onCustomerChange(value: unknown): Promise<void> {
       // ignore
     }
   }
-  if (!clausesTouched.value && !templateTouched.value) {
-    try {
-      await applyCustomerDefaults();
-    } catch (e) {
-      message.warning(describeError(e));
+  header.customer_employee_id = '';
+  const d = await fetchCustomerDefaults();
+  if (d) {
+    if (!clausesTouched.value && !templateTouched.value) {
+      header.template_id = d.template_id;
+      clauses.value = d.clauses.map(toEditClause);
+      templateTouched.value = false;
+      clausesTouched.value = false;
+      customerNotice.value = '';
+    } else {
+      customerNotice.value = '条款/模板已手动调整，未随客户切换';
     }
-  } else {
-    customerNotice.value = '条款/模板已手动调整，未随客户切换';
+    pickPrimaryCustomerEmployee();
   }
   // Batch resolve memory for all product lines.
   const productIds = Array.from(new Set(lines.value.filter((l) => l.productId).map((l) => l.productId)));
@@ -395,7 +519,6 @@ async function onCustomerChange(value: unknown): Promise<void> {
       message.warning('价格记忆暂不可用，请手工填写单价与备注');
     }
   }
-  refreshPreviewStale();
 }
 
 async function reapplyCustomerDefaults(): Promise<void> {
@@ -410,7 +533,6 @@ async function reapplyCustomerDefaults(): Promise<void> {
 function onTemplateChange(value: unknown): void {
   header.template_id = value === undefined || value === null ? '' : String(value);
   templateTouched.value = true;
-  refreshPreviewStale();
 }
 
 // ---- clauses ----
@@ -428,19 +550,16 @@ function addPickedClauses(): void {
   }
   if (pickedIds.value.length > 0) clausesTouched.value = true;
   pickerOpen.value = false;
-  refreshPreviewStale();
 }
 
 function addBlankClause(): void {
   clauses.value = [...clauses.value, { key: clauseKeySeq++, clauseId: '', title: '', content: '' }];
   clausesTouched.value = true;
-  refreshPreviewStale();
 }
 
 function removeClause(index: number): void {
   clauses.value = clauses.value.filter((_, i) => i !== index);
   clausesTouched.value = true;
-  refreshPreviewStale();
 }
 
 function moveClause(index: number, delta: number): void {
@@ -452,12 +571,10 @@ function moveClause(index: number, delta: number): void {
   next[target] = tmp;
   clauses.value = next;
   clausesTouched.value = true;
-  refreshPreviewStale();
 }
 
 function onClauseEdited(): void {
   clausesTouched.value = true;
-  refreshPreviewStale();
 }
 
 function saveAsDefaultClauses(): void {
@@ -496,27 +613,31 @@ function saveAsDefaultClauses(): void {
 
 // ---- save / confirm / preview ----
 
-function buildPayload() {
+function buildPayload(): Record<string, unknown> {
   return {
     title: header.title.trim() || (docType.value?.name ?? ''),
     doc_date: header.doc_date,
     customer_id: header.customer_id,
     template_id: header.template_id,
-    remark: header.remark,
+    employee_id: header.employee_id,
+    customer_employee_id: header.customer_employee_id,
+    remark: showRemark.value ? header.remark : '',
     custom_fields: { ...header.custom_fields },
-    lines: lines.value
-      .filter((l) => l.productId || l.productName.trim() || l.productCode.trim() || Number(l.quantity) !== 0 || Number(l.unitPrice) !== 0 || l.remark.trim())
-      .map((l) => ({
-        product_id: l.productId || undefined,
-        product_code: l.productCode,
-        product_name: l.productName,
-        spec: l.spec,
-        unit_name: l.unitName,
-        quantity: l.quantity || '0',
-        unit_price: l.unitPrice || '0',
-        remark: l.remark,
-      })),
-    clauses: clauses.value.map((c) => ({ clause_id: c.clauseId || undefined, title: c.title, content: c.content })),
+    lines: showItems.value
+      ? lines.value
+          .filter((l) => l.productId || l.productName.trim() || l.productCode.trim() || Number(l.quantity) !== 0 || Number(l.unitPrice) !== 0 || l.remark.trim())
+          .map((l) => ({
+            product_id: l.productId || undefined,
+            product_code: l.productCode,
+            product_name: l.productName,
+            spec: l.spec,
+            unit_name: l.unitName,
+            quantity: l.quantity || '0',
+            unit_price: l.unitPrice || '0',
+            remark: l.remark,
+          }))
+      : [],
+    clauses: showClauses.value ? clauses.value.map((c) => ({ clause_id: c.clauseId || undefined, title: c.title, content: c.content })) : [],
     row_version: doc.value?.row_version ?? 0,
   };
 }
@@ -533,6 +654,8 @@ async function saveDraft(silent = false): Promise<DocumentDTO | null> {
     header.title = updated.title;
     header.doc_date = updated.doc_date;
     header.remark = updated.remark;
+    header.employee_id = updated.employee_id || '';
+    header.customer_employee_id = updated.customer_employee_id || '';
     const nextLines = (updated.lines || []).map((l, i) => {
       const edit = toEditLine(l);
       const prevKey = lines.value[i]?.key;
@@ -558,22 +681,16 @@ async function saveDraft(silent = false): Promise<DocumentDTO | null> {
   }
 }
 
-async function refreshPreview(): Promise<void> {
+async function openPrintPreview(): Promise<void> {
   previewLoading.value = true;
   try {
     const saved = await saveDraft(true);
-    if (!saved) {
-      previewLoading.value = false;
-      return;
-    }
-    const pdf = await renderDocumentPdf(docId, header.template_id || undefined);
-    previewBytes.value = new Uint8Array(0);
-    const bin = atob(pdf.base64);
-    const bytes = new Uint8Array(bin.length);
-    for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
-    previewBytes.value = bytes;
-    previewInfo.value = `${pdf.pageCount} 页 · ${pdf.fileName}`;
-    previewStale.value = false;
+    if (!saved) return;
+    const res = await documentsApi.render(docId, header.template_id || undefined, 1);
+    previewPdfBase64.value = res.pdf_base64;
+    previewFileName.value = res.file_name;
+    previewInfo.value = `${saved.doc_no} · ${res.page_count} 页 · 模板 v${res.template_version}`;
+    previewOpen.value = true;
   } catch (e) {
     message.error(describeError(e));
   } finally {
@@ -583,7 +700,7 @@ async function refreshPreview(): Promise<void> {
 
 function confirmDocument(): void {
   if (!doc.value) return;
-  const invalid = lines.value.filter((l) => l.productName.trim() && (!Number(l.quantity) || Number(l.quantity) <= 0));
+  const invalid = showItems.value ? lines.value.filter((l) => l.productName.trim() && (!Number(l.quantity) || Number(l.quantity) <= 0)) : [];
   if (invalid.length > 0) {
     message.warning('明细行的数量必须大于 0');
     return;
@@ -644,6 +761,7 @@ function statusOfDoc(): string {
           </div>
           <div class="editor-actions">
             <Button @click="router.push('/documents')">返回列表</Button>
+            <Button :loading="previewLoading" @click="openPrintPreview">打印预览</Button>
             <Button v-if="canEdit" :loading="saving" @click="saveDraft(false)">保存草稿</Button>
             <Button v-if="session.can('document.confirm') && editable" type="primary" :loading="confirming" @click="confirmDocument">确认单据</Button>
           </div>
@@ -651,232 +769,237 @@ function statusOfDoc(): string {
 
         <Alert v-if="actionError" type="error" show-icon :message="actionError" style="margin-bottom: 12px" closable @close="actionError = ''" />
 
-        <div class="editor-grid">
-          <div class="editor-main">
-            <!-- Header card -->
-            <div class="df-card">
-              <div class="df-form-grid four">
-                <div class="df-field">
-                  <label>单据类型</label>
-                  <Input :value="docType?.name || doc.doc_type_name" disabled />
-                </div>
-                <div class="df-field">
-                  <label>单据编号</label>
-                  <Input :value="doc.doc_no" disabled />
-                </div>
-                <div class="df-field">
-                  <label>单据日期</label>
-                  <Input v-model:value="header.doc_date" type="date" :disabled="!canEdit" @change="refreshPreviewStale" />
-                </div>
-                <div class="df-field">
-                  <label>制单人</label>
-                  <Input :value="doc.created_by_name || session.displayName" disabled />
-                </div>
-                <div class="df-field">
-                  <label class="required">客户</label>
-                  <Select
-                    :value="header.customer_id || undefined"
-                    placeholder="搜索并选择客户"
-                    show-search
-                    option-filter-prop="label"
-                    style="width: 100%"
-                    :disabled="!canEdit"
-                    :options="customers.map((c) => ({ value: c.id, label: displayCustomer(c) }))"
-                    @change="onCustomerChange"
-                  />
-                </div>
-                <div class="df-field">
-                  <label>联系人</label>
-                  <Input :value="customer?.contact || doc.customer_contact" disabled />
-                </div>
-                <div class="df-field">
-                  <label>联系电话</label>
-                  <Input :value="customer?.phone || doc.customer_phone" disabled />
-                </div>
-                <div class="df-field">
-                  <label>打印模板</label>
-                  <Select
-                    :value="header.template_id || undefined"
-                    placeholder="自动匹配默认模板"
-                    style="width: 100%"
-                    :disabled="!canEdit"
-                    :options="templates.map((t) => ({ value: t.id, label: `${t.name}（v${t.current_version}）` }))"
-                    @change="onTemplateChange"
-                  />
-                </div>
-                <div class="df-field" style="grid-column: span 2">
-                  <label>单据标题</label>
-                  <Input v-model:value="header.title" :disabled="!canEdit" placeholder="默认取单据类型名称，可修改" @change="refreshPreviewStale" />
-                </div>
-                <div class="df-field" style="grid-column: span 2">
-                  <label>客户地址</label>
-                  <Input :value="customer?.address || doc.customer_address" disabled />
-                </div>
-                <template v-for="def in customFields" :key="def.key">
-                  <div class="df-field">
-                    <label :class="{ required: def.required }">{{ def.label }}</label>
-                    <Input v-if="def.type === 'textarea'" v-model:value="header.custom_fields[def.key]" :disabled="!canEdit" @change="refreshPreviewStale" />
-                    <Input v-else-if="def.type === 'number'" v-model:value="header.custom_fields[def.key]" :disabled="!canEdit" @change="refreshPreviewStale" />
-                    <Input v-else-if="def.type === 'date'" v-model:value="header.custom_fields[def.key]" type="date" :disabled="!canEdit" @change="refreshPreviewStale" />
-                    <Select
-                      v-else-if="def.type === 'select'"
-                      v-model:value="header.custom_fields[def.key]"
-                      :disabled="!canEdit"
-                      allow-clear
-                      style="width: 100%"
-                      :options="(def.options || []).map((o) => ({ value: o, label: o }))"
-                      @change="refreshPreviewStale"
-                    />
-                    <Select
-                      v-else-if="def.type === 'checkbox'"
-                      v-model:value="header.custom_fields[def.key]"
-                      :disabled="!canEdit"
-                      style="width: 100%"
-                      :options="[{ value: 'true', label: '是' }, { value: 'false', label: '否' }]"
-                      @change="refreshPreviewStale"
-                    />
-                    <Input v-else v-model:value="header.custom_fields[def.key]" :disabled="!canEdit" @change="refreshPreviewStale" />
-                  </div>
-                </template>
-                <div class="df-field" style="grid-column: span 4">
-                  <label>单据备注</label>
-                  <Input v-model:value="header.remark" :disabled="!canEdit" placeholder="可填写交货说明、特别约定等" @change="refreshPreviewStale" />
-                </div>
+        <div class="editor-main">
+          <!-- Header card -->
+          <div class="df-card">
+            <div class="df-form-grid four">
+              <div class="df-field">
+                <label>单据类型</label>
+                <Input :value="docType?.name || doc.doc_type_name" disabled />
               </div>
-
-              <Alert v-if="customerNotice" type="warning" show-icon style="margin-top: 12px">
-                <template #message>
-                  {{ customerNotice }}
-                  <Button size="small" type="link" @click="reapplyCustomerDefaults">重新套用客户默认</Button>
-                </template>
-              </Alert>
-            </div>
-
-            <!-- Lines card -->
-            <div class="df-card">
-              <div class="lines-head">
-                <h3 class="df-card-title" style="margin: 0">商品明细</h3>
-                <Button v-if="canEdit" size="small" type="dashed" @click="addLine">＋ 添加行</Button>
+              <div class="df-field">
+                <label>单据编号</label>
+                <Input :value="doc.doc_no" disabled />
               </div>
-              <div class="lines-table-wrap">
-                <table class="lines-table">
-                  <thead>
-                    <tr>
-                      <th style="width: 40px">序号</th>
-                      <th style="width: 150px">商品</th>
-                      <th style="min-width: 130px">商品名称</th>
-                      <th style="width: 96px">规格</th>
-                      <th style="width: 54px">单位</th>
-                      <th style="width: 72px">数量</th>
-                      <th style="width: 92px">单价</th>
-                      <th style="width: 94px" class="right">金额</th>
-                      <th style="min-width: 110px">备注</th>
-                      <th style="width: 64px">来源</th>
-                      <th v-if="canEdit" style="width: 104px">操作</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    <tr v-for="(line, index) in lines" :key="line.key">
-                      <td class="center">{{ index + 1 }}</td>
-                      <td>
-                        <Select
-                          :value="line.productId || undefined"
-                          placeholder="搜索选品"
-                          show-search
-                          size="small"
-                          style="width: 100%"
-                          :disabled="!canEdit"
-                          :options="lineProductOptions"
-                          option-filter-prop="label"
-                          @change="(v: unknown) => onProductChange(line, v)"
-                        />
-                      </td>
-                      <td><Input v-model:value="line.productName" size="small" :disabled="!canEdit" placeholder="商品名称" @change="refreshPreviewStale" /></td>
-                      <td><Input v-model:value="line.spec" size="small" :disabled="!canEdit" @change="refreshPreviewStale" /></td>
-                      <td><Input v-model:value="line.unitName" size="small" :disabled="!canEdit" @change="refreshPreviewStale" /></td>
-                      <td>
-                        <Input
-                          v-model:value="line.quantity"
-                          size="small"
-                          :disabled="!canEdit"
-                          placeholder="0"
-                          @change="refreshPreviewStale"
-                          @keydown="(e: KeyboardEvent) => onKeydownLine(e, index)"
-                        />
-                      </td>
-                      <td>
-                        <Input v-model:value="line.unitPrice" size="small" :disabled="!canEdit" placeholder="0.0000" @input="onManualPrice(line)" />
-                      </td>
-                      <td class="right df-money">{{ lineAmount(line) }}</td>
-                      <td><Input v-model:value="line.remark" size="small" :disabled="!canEdit" placeholder="行备注" @input="onManualRemark(line)" /></td>
-                      <td class="center">
-                        <span v-if="sourceLabel(line.source)" class="df-tag-soft" :class="{ gray: line.source !== 'AUTO' }">{{ sourceLabel(line.source) }}</span>
-                        <span v-else class="df-muted">-</span>
-                      </td>
-                      <td v-if="canEdit">
-                        <div class="line-ops">
-                          <button type="button" title="上移" :disabled="index === 0" @click="moveLine(index, -1)">↑</button>
-                          <button type="button" title="下移" :disabled="index === lines.length - 1" @click="moveLine(index, 1)">↓</button>
-                          <button type="button" title="复制行" @click="duplicateLine(index)">⧉</button>
-                          <button type="button" title="删除行" class="danger" @click="removeLine(index)">✕</button>
-                        </div>
-                      </td>
-                    </tr>
-                  </tbody>
-                  <tfoot>
-                    <tr>
-                      <td colspan="5" class="total-label">合计数量：{{ displayQty(String(totalQty)) }}</td>
-                      <td colspan="3" class="total-amount">合计金额：￥{{ formatMoney(totalAmount) }}</td>
-                      <td colspan="3" class="total-cn">大写：{{ totalAmountCn }}</td>
-                    </tr>
-                  </tfoot>
-                </table>
+              <div class="df-field">
+                <label>单据日期</label>
+                <Input v-model:value="header.doc_date" type="date" :disabled="!canEdit" />
+              </div>
+              <div class="df-field">
+                <label>制单人</label>
+                <Input :value="doc.created_by_name || session.displayName" disabled />
+              </div>
+              <div class="df-field">
+                <label class="required">客户</label>
+                <Select
+                  :value="header.customer_id || undefined"
+                  placeholder="搜索并选择客户"
+                  show-search
+                  option-filter-prop="label"
+                  style="width: 100%"
+                  :disabled="!canEdit"
+                  :options="customers.map((c) => ({ value: c.id, label: displayCustomer(c) }))"
+                  @change="onCustomerChange"
+                />
+              </div>
+              <div v-if="showCustomerEmployee" class="df-field">
+                <label>客户方联系人</label>
+                <Select
+                  :value="header.customer_employee_id || undefined"
+                  placeholder="选择对方员工/联系人"
+                  style="width: 100%"
+                  allow-clear
+                  :disabled="!canEdit"
+                  :options="customerEmployeeOptions"
+                  @change="onCustomerEmployeeChange"
+                />
+              </div>
+              <div v-if="showCustomerEmployee" class="df-field">
+                <label>对方联系人角色</label>
+                <Input :value="selectedCustomerEmployee?.role || doc.customer_contact_role || ''" disabled />
+              </div>
+              <div v-if="showEmployee" class="df-field">
+                <label>经手员工</label>
+                <Select
+                  :value="header.employee_id || undefined"
+                  placeholder="选择本公司经手员工"
+                  style="width: 100%"
+                  allow-clear
+                  :disabled="!canEdit"
+                  :options="employeeOptions"
+                  @change="onEmployeeChange"
+                />
+              </div>
+              <div v-if="showEmployee" class="df-field">
+                <label>员工电话</label>
+                <Input :value="employees.find((e) => e.id === header.employee_id)?.phone || doc.employee_phone || ''" disabled />
+              </div>
+              <template v-for="f in visibleCustomerFields" :key="f.key">
+                <div class="df-field">
+                  <label>{{ f.label }}</label>
+                  <Input :value="customerInfoValues[f.key] || ''" disabled />
+                </div>
+              </template>
+              <div class="df-field">
+                <label>打印模板</label>
+                <Select
+                  :value="header.template_id || undefined"
+                  placeholder="自动匹配默认模板"
+                  style="width: 100%"
+                  :disabled="!canEdit"
+                  :options="templates.map((t) => ({ value: t.id, label: `${t.name}（v${t.current_version}）` }))"
+                  @change="onTemplateChange"
+                />
+              </div>
+              <div class="df-field" style="grid-column: span 2">
+                <label>单据标题</label>
+                <Input v-model:value="header.title" :disabled="!canEdit" placeholder="默认取单据类型名称，可修改" />
+              </div>
+              <template v-for="def in customFields" :key="def.key">
+                <div class="df-field">
+                  <label :class="{ required: def.required }">{{ def.label }}</label>
+                  <Input v-if="def.type === 'textarea'" v-model:value="header.custom_fields[def.key]" :disabled="!canEdit" />
+                  <Input v-else-if="def.type === 'number'" v-model:value="header.custom_fields[def.key]" :disabled="!canEdit" />
+                  <Input v-else-if="def.type === 'date'" v-model:value="header.custom_fields[def.key]" type="date" :disabled="!canEdit" />
+                  <Select
+                    v-else-if="def.type === 'select'"
+                    v-model:value="header.custom_fields[def.key]"
+                    :disabled="!canEdit"
+                    allow-clear
+                    style="width: 100%"
+                    :options="(def.options || []).map((o) => ({ value: o, label: o }))"
+                  />
+                  <Select
+                    v-else-if="def.type === 'checkbox'"
+                    v-model:value="header.custom_fields[def.key]"
+                    :disabled="!canEdit"
+                    style="width: 100%"
+                    :options="[{ value: 'true', label: '是' }, { value: 'false', label: '否' }]"
+                  />
+                  <Input v-else v-model:value="header.custom_fields[def.key]" :disabled="!canEdit" />
+                </div>
+              </template>
+              <div v-if="showRemark" class="df-field" style="grid-column: span 4">
+                <label>单据备注</label>
+                <Input v-model:value="header.remark" :disabled="!canEdit" placeholder="可填写交货说明、特别约定等" />
               </div>
             </div>
 
-            <!-- Clauses card -->
-            <div class="df-card">
-              <div class="lines-head">
-                <h3 class="df-card-title" style="margin: 0">条款</h3>
-                <div class="df-toolbar">
-                  <Button v-if="canEdit" size="small" type="dashed" @click="openClausePicker">从条款库添加</Button>
-                  <Button v-if="canEdit" size="small" type="dashed" @click="addBlankClause">＋ 临时条款</Button>
-                  <Button v-if="canEdit && session.can('clause.write')" size="small" @click="saveAsDefaultClauses">保存为默认条款</Button>
-                </div>
-              </div>
-              <div v-if="clauses.length === 0" class="df-empty" style="padding: 20px 0">暂无条款。可从条款库添加，或点击「临时条款」手工录入。</div>
-              <div v-for="(c, index) in clauses" :key="c.key" class="clause-card">
-                <div class="clause-side">
-                  <span class="clause-no">{{ index + 1 }}</span>
-                </div>
-                <div class="clause-body">
-                  <Input v-model:value="c.title" :disabled="!canEdit" placeholder="条款标题（可空）" class="clause-title-input" @input="onClauseEdited" />
-                  <Input.TextArea v-model:value="c.content" :disabled="!canEdit" :auto-size="{ minRows: 2, maxRows: 6 }" :placeholder="clauseContentPlaceholder" @input="onClauseEdited" />
-                </div>
-                <div v-if="canEdit" class="clause-ops">
-                  <button type="button" title="上移" :disabled="index === 0" @click="moveClause(index, -1)">↑</button>
-                  <button type="button" title="下移" :disabled="index === clauses.length - 1" @click="moveClause(index, 1)">↓</button>
-                  <button type="button" title="删除条款" class="danger" @click="removeClause(index)">✕</button>
-                </div>
-              </div>
+            <Alert v-if="customerNotice" type="warning" show-icon style="margin-top: 12px">
+              <template #message>
+                {{ customerNotice }}
+                <Button size="small" type="link" @click="reapplyCustomerDefaults">重新套用客户默认</Button>
+              </template>
+            </Alert>
+          </div>
+
+          <!-- Lines card -->
+          <div v-if="showItems" class="df-card">
+            <div class="lines-head">
+              <h3 class="df-card-title" style="margin: 0">商品明细</h3>
+              <Button v-if="canEdit" size="small" type="dashed" @click="addLine">＋ 添加行</Button>
+            </div>
+            <div class="lines-table-wrap">
+              <table class="lines-table">
+                <thead>
+                  <tr>
+                    <th style="width: 40px">序号</th>
+                    <th style="width: 150px">商品</th>
+                    <th style="min-width: 130px">商品名称</th>
+                    <th v-if="colSpec" style="width: 96px">规格</th>
+                    <th v-if="colUnit" style="width: 54px">单位</th>
+                    <th style="width: 72px">数量</th>
+                    <th style="width: 92px">单价</th>
+                    <th v-if="colAmount" style="width: 94px" class="right">金额</th>
+                    <th v-if="colRemark" style="min-width: 110px">备注</th>
+                    <th style="width: 64px">来源</th>
+                    <th v-if="canEdit" style="width: 104px">操作</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr v-for="(line, index) in lines" :key="line.key">
+                    <td class="center">{{ index + 1 }}</td>
+                    <td>
+                      <Select
+                        :value="line.productId || undefined"
+                        placeholder="搜索选品"
+                        show-search
+                        size="small"
+                        style="width: 100%"
+                        :disabled="!canEdit"
+                        :options="lineProductOptions"
+                        option-filter-prop="label"
+                        @change="(v: unknown) => onProductChange(line, v)"
+                      />
+                    </td>
+                    <td><Input v-model:value="line.productName" size="small" :disabled="!canEdit" placeholder="商品名称" /></td>
+                    <td v-if="colSpec"><Input v-model:value="line.spec" size="small" :disabled="!canEdit" /></td>
+                    <td v-if="colUnit"><Input v-model:value="line.unitName" size="small" :disabled="!canEdit" /></td>
+                    <td>
+                      <Input
+                        v-model:value="line.quantity"
+                        size="small"
+                        :disabled="!canEdit"
+                        placeholder="0"
+                        @keydown="(e: KeyboardEvent) => onKeydownLine(e, index)"
+                      />
+                    </td>
+                    <td>
+                      <Input v-model:value="line.unitPrice" size="small" :disabled="!canEdit" placeholder="0.0000" @input="onManualPrice(line)" />
+                    </td>
+                    <td v-if="colAmount" class="right df-money">{{ lineAmount(line) }}</td>
+                    <td v-if="colRemark"><Input v-model:value="line.remark" size="small" :disabled="!canEdit" placeholder="行备注" @input="onManualRemark(line)" /></td>
+                    <td class="center">
+                      <span v-if="sourceLabel(line.source)" class="df-tag-soft" :class="{ gray: line.source !== 'AUTO' }">{{ sourceLabel(line.source) }}</span>
+                      <span v-else class="df-muted">-</span>
+                    </td>
+                    <td v-if="canEdit">
+                      <div class="line-ops">
+                        <button type="button" title="上移" :disabled="index === 0" @click="moveLine(index, -1)">↑</button>
+                        <button type="button" title="下移" :disabled="index === lines.length - 1" @click="moveLine(index, 1)">↓</button>
+                        <button type="button" title="复制行" @click="duplicateLine(index)">⧉</button>
+                        <button type="button" title="删除行" class="danger" @click="removeLine(index)">✕</button>
+                      </div>
+                    </td>
+                  </tr>
+                </tbody>
+                <tfoot>
+                  <tr>
+                    <td :colspan="tfootSpans.label" class="total-label">合计数量：{{ displayQty(String(totalQty)) }}</td>
+                    <td :colspan="tfootSpans.amount" class="total-amount">合计金额：￥{{ formatMoney(totalAmount) }}</td>
+                    <td :colspan="tfootSpans.rest" class="total-cn">大写：{{ totalAmountCn }}</td>
+                  </tr>
+                </tfoot>
+              </table>
             </div>
           </div>
 
-          <!-- Preview panel -->
-          <aside class="editor-side">
-            <div class="df-card preview-card">
-              <div class="preview-head">
-                <h3 class="df-card-title" style="margin: 0">打印预览</h3>
-                <Button size="small" type="primary" ghost :loading="previewLoading" @click="refreshPreview">刷新预览</Button>
+          <!-- Clauses card -->
+          <div v-if="showClauses" class="df-card">
+            <div class="lines-head">
+              <h3 class="df-card-title" style="margin: 0">条款</h3>
+              <div class="df-toolbar">
+                <Button v-if="canEdit" size="small" type="dashed" @click="openClausePicker">从条款库添加</Button>
+                <Button v-if="canEdit" size="small" type="dashed" @click="addBlankClause">＋ 临时条款</Button>
+                <Button v-if="canEdit && session.can('clause.write')" size="small" @click="saveAsDefaultClauses">保存为默认条款</Button>
               </div>
-              <div class="df-hint" style="margin-bottom: 8px">
-                预览由服务端使用当前所选模板生成；点击「刷新预览」会先保存草稿。
-                <span v-if="previewStale" style="color: #d98b1f">当前内容已修改，预览可能过期。</span>
-              </div>
-              <PdfPreview :bytes="previewBytes" :empty-text="'点击「刷新预览」生成 PDF 预览'" :min-height="360" />
-              <div v-if="previewInfo" class="df-hint" style="margin-top: 6px">{{ previewInfo }}</div>
             </div>
-          </aside>
+            <div v-if="clauses.length === 0" class="df-empty" style="padding: 20px 0">暂无条款。可从条款库添加，或点击「临时条款」手工录入。</div>
+            <div v-for="(c, index) in clauses" :key="c.key" class="clause-card">
+              <div class="clause-side">
+                <span class="clause-no">{{ index + 1 }}</span>
+              </div>
+              <div class="clause-body">
+                <Input v-model:value="c.title" :disabled="!canEdit" placeholder="条款标题（可空）" class="clause-title-input" @input="onClauseEdited" />
+                <Input.TextArea v-model:value="c.content" :disabled="!canEdit" :auto-size="{ minRows: 2, maxRows: 6 }" :placeholder="clauseContentPlaceholder" @input="onClauseEdited" />
+              </div>
+              <div v-if="canEdit" class="clause-ops">
+                <button type="button" title="上移" :disabled="index === 0" @click="moveClause(index, -1)">↑</button>
+                <button type="button" title="下移" :disabled="index === clauses.length - 1" @click="moveClause(index, 1)">↓</button>
+                <button type="button" title="删除条款" class="danger" @click="removeClause(index)">✕</button>
+              </div>
+            </div>
+          </div>
         </div>
       </template>
       <div v-else-if="!loading" class="df-empty">单据不存在</div>
@@ -894,10 +1017,20 @@ function statusOfDoc(): string {
       />
     </Modal>
 
+    <PrintPreviewModal
+      v-model:open="previewOpen"
+      :pdf-base64="previewPdfBase64"
+      :file-name="previewFileName"
+      :title="`打印预览 · ${doc?.doc_no || ''}`"
+      :default-paper="previewDefaultPaper"
+      :info="previewInfo"
+    />
+
     <div v-if="doc && canEdit" class="bottom-bar">
       <div class="df-muted">合计金额 <span class="df-money" style="color:#1c2430">￥{{ formatMoney(totalAmount) }}</span>（{{ totalAmountCn }}）</div>
       <div class="df-toolbar">
-        <Button @click="addBlankClause">＋ 添加条款</Button>
+        <Button v-if="showClauses" @click="addBlankClause">＋ 添加条款</Button>
+        <Button :loading="previewLoading" @click="openPrintPreview">打印预览</Button>
         <Button :loading="saving" @click="saveDraft(false)">保存草稿</Button>
         <Button v-if="session.can('document.confirm')" type="primary" :loading="confirming" @click="confirmDocument">确认单据</Button>
       </div>
@@ -934,21 +1067,11 @@ function statusOfDoc(): string {
   display: flex;
   gap: 8px;
 }
-.editor-grid {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) 340px;
-  gap: 14px;
-  align-items: start;
-}
 .editor-main {
   display: flex;
   flex-direction: column;
   gap: 14px;
   min-width: 0;
-}
-.editor-side {
-  position: sticky;
-  top: calc(var(--df-topbar-height) + 12px);
 }
 .lines-head {
   display: flex;
@@ -964,7 +1087,7 @@ function statusOfDoc(): string {
 .lines-table {
   width: 100%;
   border-collapse: collapse;
-  min-width: 940px;
+  min-width: 760px;
 }
 .lines-table th {
   background: #f7f9fc;
@@ -1073,16 +1196,6 @@ function statusOfDoc(): string {
 .clause-title-input {
   font-weight: 600;
 }
-.preview-card {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-.preview-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-}
 .bottom-bar {
   position: fixed;
   left: var(--df-sidebar-width);
@@ -1096,13 +1209,5 @@ function statusOfDoc(): string {
   align-items: center;
   justify-content: space-between;
   z-index: 15;
-}
-@media (max-width: 1280px) {
-  .editor-grid {
-    grid-template-columns: 1fr;
-  }
-  .editor-side {
-    position: static;
-  }
 }
 </style>

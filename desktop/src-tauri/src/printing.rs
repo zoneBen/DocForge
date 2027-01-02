@@ -4,10 +4,13 @@
 //! monochrome,disable-auto-rotation"` so named Windows print forms and custom
 //! fan-fold sizes (241x140 etc.) print upright without driver surprises.
 
+#[cfg(windows)]
 use std::path::PathBuf;
 use std::process::Command;
 
-use serde::{Deserialize, Serialize};
+#[cfg(any(windows, test))]
+use serde::Deserialize;
+use serde::Serialize;
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -24,8 +27,10 @@ pub struct PaperForm {
     pub height_mm: f64,
 }
 
+#[cfg(any(windows, test))]
 const PAPER_TOL_MM: f64 = 2.0;
 
+#[cfg(any(windows, test))]
 fn approx_mm(a: f64, b: f64) -> bool {
     (a - b).abs() <= PAPER_TOL_MM
 }
@@ -93,6 +98,7 @@ $rows = @($printers | ForEach-Object { [pscustomobject]@{ name = $_; isDefault =
 if ($rows.Count -eq 0) { '[]' } else { $rows | ConvertTo-Json -Compress }
 "#;
 
+#[cfg(any(windows, test))]
 #[derive(Debug, Deserialize)]
 struct RawPrinter {
     name: String,
@@ -113,6 +119,7 @@ pub fn list_printers_blocking() -> Result<Vec<PrinterInfo>, String> {
     }
 }
 
+#[cfg(any(windows, test))]
 fn decode_printers(raw: &[u8]) -> Vec<PrinterInfo> {
     let trimmed = String::from_utf8_lossy(raw);
     let trimmed = trimmed.trim();
@@ -240,6 +247,7 @@ fn standard_paper_forms() -> Vec<PaperForm> {
     ]
 }
 
+#[cfg(windows)]
 #[derive(Debug, Deserialize)]
 struct RawPrinterForm {
     name: String,
@@ -273,6 +281,7 @@ pub fn list_papers_blocking(printer: Option<&str>) -> Vec<PaperForm> {
     merge_forms(forms)
 }
 
+#[cfg(windows)]
 fn decode_printer_forms(raw: &[u8]) -> Vec<PaperForm> {
     let text = String::from_utf8_lossy(raw);
     let trimmed = text.trim();
@@ -306,10 +315,12 @@ fn decode_printer_forms(raw: &[u8]) -> Vec<PaperForm> {
     out
 }
 
+#[cfg(windows)]
 fn round_mm(value: f64) -> f64 {
     (value * 10.0 + 0.5).floor() / 10.0
 }
 
+#[cfg(any(windows, test))]
 fn decode_global_forms(raw: &[u8]) -> Vec<PaperForm> {
     let text = String::from_utf8_lossy(raw);
     let trimmed = text.trim();
@@ -376,6 +387,7 @@ fn merge_forms(forms: Vec<PaperForm>) -> Vec<PaperForm> {
     out
 }
 
+#[cfg(windows)]
 fn find_form<'a>(forms: &'a [PaperForm], name: &str) -> Option<&'a PaperForm> {
     let want = name.trim();
     forms
@@ -386,6 +398,7 @@ fn find_form<'a>(forms: &'a [PaperForm], name: &str) -> Option<&'a PaperForm> {
 // ---- PDF page size (MediaBox mm) ----
 
 /// Reads the first page's MediaBox (millimetres) from raw PDF bytes.
+#[cfg(any(windows, test))]
 pub fn pdf_page_size_mm(bytes: &[u8]) -> Option<(f64, f64)> {
     let limit = bytes.len().min(2_000_000);
     let text = String::from_utf8_lossy(&bytes[..limit]);
@@ -410,6 +423,7 @@ pub fn pdf_page_size_mm(bytes: &[u8]) -> Option<(f64, f64)> {
 
 // ---- print settings ----
 
+#[cfg(any(windows, test))]
 fn is_impact_form_paper(width_mm: f64, height_mm: f64) -> bool {
     let is_roll_width = |v: f64| {
         approx_mm(v, 210.0) || approx_mm(v, 241.0) || approx_mm(v, 345.0) || approx_mm(v, 381.0)
@@ -419,6 +433,7 @@ fn is_impact_form_paper(width_mm: f64, height_mm: f64) -> bool {
         || (is_roll_width(height_mm) && is_feed_length(width_mm))
 }
 
+#[cfg(any(windows, test))]
 fn format_mm(value: f64) -> String {
     let rounded = (value * 10.0).round() / 10.0;
     if (rounded - rounded.round()).abs() < f64::EPSILON {
@@ -428,6 +443,7 @@ fn format_mm(value: f64) -> String {
     }
 }
 
+#[cfg(windows)]
 fn match_form(forms: &[PaperForm], width_mm: f64, height_mm: f64) -> Option<(&PaperForm, bool)> {
     for form in forms {
         if form.name.contains(',') || form.name.contains('=') {
@@ -445,6 +461,7 @@ fn match_form(forms: &[PaperForm], width_mm: f64, height_mm: f64) -> Option<(&Pa
 
 /// Builds the SumatraPDF `-print-settings` value. `Ok(None)` means "let the
 /// driver decide" (non-impact paper with no explicit selection).
+#[cfg(windows)]
 pub fn build_print_settings(
     pdf_mm: Option<(f64, f64)>,
     printer: &str,
@@ -511,6 +528,7 @@ pub fn build_print_settings(
 
 // ---- SumatraPDF dispatch ----
 
+#[cfg(windows)]
 fn resolve_sumatra() -> Option<PathBuf> {
     let mut candidates: Vec<PathBuf> = Vec::new();
     if let Ok(exe) = std::env::current_exe() {
